@@ -3,7 +3,34 @@
  * Carrega os dados iniciais de ./seed_hub.json e persiste alterações no IndexedDB local.
  */
 
-import { DEFAULT_SUPPLIERS } from "./sku_utils.js?v=2.2.0";
+import { DEFAULT_SUPPLIERS } from "./sku_utils.js?v=2.3.0";
+
+function normalizeImageUrls(urlsInput, fallbackSingle = "") {
+  const out = [];
+  if (Array.isArray(urlsInput)) {
+    for (const u of urlsInput) {
+      const s = String(u || "").trim();
+      if (s && !out.includes(s)) out.push(s);
+    }
+  } else if (typeof urlsInput === "string" && urlsInput.trim().startsWith("[")) {
+    try {
+      const parsed = JSON.parse(urlsInput);
+      if (Array.isArray(parsed)) {
+        for (const u of parsed) {
+          const s = String(u || "").trim();
+          if (s && !out.includes(s)) out.push(s);
+        }
+      }
+    } catch {
+      // ignora JSON inválido
+    }
+  }
+  const single = String(fallbackSingle || "").trim();
+  if (single && !out.includes(single)) {
+    out.unshift(single);
+  }
+  return out;
+}
 
 const IDB_NAME = "ItaArte3DHubDB";
 const IDB_STORE = "kv";
@@ -523,6 +550,7 @@ export async function mergeRemoteErpData(remote) {
       const cost = Number(p.custo_brl || 0);
       const price = Number(p.preco_brl || 0);
       const itemType = String(p.item_type || "revenda");
+      const imageUrls = normalizeImageUrls(p.fotos_json, p.foto_url || "");
       const mapped = {
         id: idx >= 0 ? st.catalog[idx].id : nextId(st.catalog),
         code: sku || `#${nextId(st.catalog)}`,
@@ -536,7 +564,8 @@ export async function mergeRemoteErpData(remote) {
         notes: String(p.descricao || ""),
         supplier_id: p.fornecedor_id ? Number(p.fornecedor_id) : null,
         supplier_name: String(p.fornecedor_nome || ""),
-        image_url: String(p.foto_url || ""),
+        image_url: imageUrls[0] || String(p.foto_url || ""),
+        image_urls: imageUrls,
         dimensions_cm: String(p.dimensoes_cm || ""),
         item_type: itemType,
         pricing_mode: "manual",
@@ -1256,6 +1285,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         : [{ category: body.category || "Decoração", subcategory: body.subcategory || "" }];
       for (const p of cls) ensureSubcategory(st, "sales_catalog", p.category, p.subcategory);
       const ts = nowIso();
+      const imageUrls = normalizeImageUrls(body.image_urls, body.image_url || "");
       const created = {
         id: nextId(st.catalog),
         code: body.code || `#${nextId(st.catalog)}`,
@@ -1267,7 +1297,8 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         categories: Array.from(new Set(cls.map((c) => c.category))),
         subcategories: Array.from(new Set(cls.map((c) => c.subcategory).filter(Boolean))),
         source_url: body.source_url || "",
-        image_url: body.image_url || "",
+        image_url: imageUrls[0] || "",
+        image_urls: imageUrls,
         dimensions_cm: body.dimensions_cm || "",
         filament_grams: Number(body.filament_grams || 0),
         filament_cost_per_kg_brl: Number(body.filament_cost_per_kg_brl || 120),
@@ -1307,6 +1338,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (method === "PATCH") {
       const body = parseBody(options);
       const merged = { ...st.catalog[idx], ...body, id, updated_at: nowIso() };
+      const imageUrls = normalizeImageUrls(merged.image_urls, merged.image_url || "");
       const prices = computeCatalogPrices(merged);
       const cls = Array.isArray(merged.classifications) && merged.classifications.length
         ? merged.classifications
@@ -1314,6 +1346,8 @@ export async function handleServerlessApi(rawUrl, options = {}) {
       for (const p of cls) ensureSubcategory(st, "sales_catalog", p.category, p.subcategory);
       st.catalog[idx] = {
         ...merged,
+        image_url: imageUrls[0] || "",
+        image_urls: imageUrls,
         ...prices,
         classifications: cls,
         category: cls[0].category,

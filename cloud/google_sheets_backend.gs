@@ -111,7 +111,8 @@ function _garantirAbas(ss) {
     ],
     Produtos: [
       "id", "sku", "nome", "nicho", "custo_brl", "preco_brl", "estoque", "estoque_min", "atualizado_em",
-      "descricao", "subcategoria", "fornecedor_id", "fornecedor_nome", "foto_url", "item_type", "dimensoes_cm"
+      "descricao", "subcategoria", "fornecedor_id", "fornecedor_nome", "foto_url", "item_type", "dimensoes_cm",
+      "fotos_json"
     ],
     Vendas: [
       "id", "data", "cliente", "canal", "pagamento", "total_brl", "itens_resumo"
@@ -301,17 +302,43 @@ function _savePhotoToDrive(base64Data, mimeType, fileName) {
   };
 }
 
-function _analyzeWithGemini(base64Data, mimeType, categories) {
+function _normalizeImageInputs(body) {
+  const out = [];
+  if (Array.isArray(body.images)) {
+    for (let i = 0; i < body.images.length && out.length < 6; i++) {
+      const it = body.images[i];
+      if (!it) continue;
+      const raw = typeof it === "string" ? it : (it.base64 || it.image_base64 || "");
+      const clean = String(raw).replace(/^data:[^;]+;base64,/, "").trim();
+      if (!clean) continue;
+      out.push({
+        base64: clean,
+        mime_type: (typeof it === "object" && it.mime_type) ? it.mime_type : (body.mime_type || "image/jpeg")
+      });
+    }
+  }
+  if (!out.length && body.image_base64) {
+    const cleanSingle = String(body.image_base64).replace(/^data:[^;]+;base64,/, "").trim();
+    if (cleanSingle) {
+      out.push({ base64: cleanSingle, mime_type: body.mime_type || "image/jpeg" });
+    }
+  }
+  return out;
+}
+
+function _analyzeWithGemini(imagesInput, mimeType, categories) {
   const apiKey = String(PropertiesService.getScriptProperties().getProperty(PROP_GEMINI_KEY) || "").trim();
   if (!apiKey) {
     throw new Error("Chave GEMINI_API_KEY ainda não configurada no Apps Script. Execute configurarModuloFoto().");
   }
-  const cleanB64 = String(base64Data || "").replace(/^data:[^;]+;base64,/, "");
+  const images = Array.isArray(imagesInput)
+    ? imagesInput
+    : [{ base64: String(imagesInput || "").replace(/^data:[^;]+;base64,/, ""), mime_type: mimeType || "image/jpeg" }];
   const cats = Array.isArray(categories) && categories.length ? categories : DEFAULT_CATEGORIES;
 
   const promptText =
     "Você é um assistente de cadastro de produtos de uma loja brasileira de presentes, variedades, eletrônicos, perfumaria, óculos, brinquedos e impressão 3D (Ita Arte 3D, em Itamarandiba-MG).\n" +
-    "Analise a foto do produto e devolva APENAS um JSON válido com:\n" +
+    "Analise todas as fotos enviadas deste mesmo produto (pode haver frente, verso, rótulo, embalagem e detalhes) e devolva APENAS um JSON válido com:\n" +
     "- nome: nome curto, comercial e claro em Português com 2 a 5 palavras (ex: 'Copo Térmico Inox 1200ml', 'Fone Bluetooth TWS M90', 'Óculos de Sol Polarizado', 'Perfume Feminino Floral').\n" +
     "- descricao: descrição comercial curta em Português (1 a 2 frases) destacando características visíveis e utilidade/presente.\n" +
     "- categoria: escolha EXATAMENTE UMA opção desta lista oficial: " + JSON.stringify(cats) + ".\n" +
@@ -319,13 +346,17 @@ function _analyzeWithGemini(base64Data, mimeType, categories) {
     "- item_type: '3d' se parecer uma peça de impressão 3D (filamento em camadas) ou 'revenda' se for produto industrializado/loja.\n" +
     "- tags: array com 3 palavras-chave curtas.";
 
+  const parts = [{ text: promptText }];
+  for (let i = 0; i < images.length; i++) {
+    const cleanB64 = String(images[i].base64 || "").replace(/^data:[^;]+;base64,/, "");
+    if (!cleanB64) continue;
+    parts.push({ inline_data: { mime_type: images[i].mime_type || mimeType || "image/jpeg", data: cleanB64 } });
+  }
+
   const payload = {
     contents: [
       {
-        parts: [
-          { text: promptText },
-          { inline_data: { mime_type: mimeType || "image/jpeg", data: cleanB64 } }
-        ]
+        parts: parts
       }
     ],
     generationConfig: {
@@ -450,9 +481,10 @@ function doPost(e) {
   if (action === "analyze_photo") {
     const pinCheck = _checkPin(body.pin);
     if (!pinCheck.ok) return _jsonResponse(pinCheck);
-    if (!body.image_base64) return _jsonResponse({ ok: false, error: "Nenhuma imagem enviada para análise." });
+    const images = _normalizeImageInputs(body);
+    if (!images.length) return _jsonResponse({ ok: false, error: "Nenhuma imagem enviada para análise." });
     try {
-      const extracted = _analyzeWithGemini(body.image_base64, body.mime_type || "image/jpeg", body.categories);
+      const extracted = _analyzeWithGemini(images, body.mime_type || "image/jpeg", body.categories);
       const prodSh = ss.getSheetByName("Produtos");
       const skuSugerido = _gerarProximoSkuServer(prodSh, extracted.nome || "Produto");
       return _jsonResponse({
@@ -518,16 +550,31 @@ function doPost(e) {
       }
     }
 
-    let fotoUrl = String(body.foto_url || "").trim();
-    if (body.image_base64) {
+    const images = _normalizeImageInputs(body);
+    const fotoUrls = [];
+    if (Array.isArray(body.foto_urls)) {
+      for (let i = 0; i < body.foto_urls.length; i++) {
+        const u = String(body.foto_urls[i] || "").trim();
+        if (u) fotoUrls.push(u);
+      }
+    } else if (body.foto_url && !images.length) {
+      fotoUrls.push(String(body.foto_url).trim());
+    }
+
+    if (images.length) {
       try {
-        const up = _savePhotoToDrive(body.image_base64, body.mime_type || "image/jpeg", sku + "_" + nome);
-        fotoUrl = up.viewUrl;
+        for (let i = 0; i < images.length; i++) {
+          const idxLabel = ("0" + (i + 1)).slice(-2);
+          const up = _savePhotoToDrive(images[i].base64, images[i].mime_type || "image/jpeg", sku + "_" + idxLabel + "_" + nome);
+          fotoUrls.push(up.viewUrl);
+        }
       } catch (err) {
-        return _jsonResponse({ ok: false, error: "Falha ao salvar foto no Google Drive: " + err });
+        return _jsonResponse({ ok: false, error: "Falha ao salvar fotos no Google Drive: " + err });
       }
     }
 
+    const fotoUrl = fotoUrls[0] || "";
+    const fotosJson = JSON.stringify(fotoUrls);
     const nextId = _nextNumericId(sh);
     const agora = new Date().toISOString();
     const produto = {
@@ -546,7 +593,8 @@ function doPost(e) {
       fornecedor_nome: String(body.fornecedor_nome || ""),
       foto_url: fotoUrl,
       item_type: String(body.item_type || "revenda"),
-      dimensoes_cm: String(body.dimensoes_cm || "")
+      dimensoes_cm: String(body.dimensoes_cm || ""),
+      fotos_json: fotosJson
     };
 
     sh.appendRow([
@@ -565,10 +613,11 @@ function doPost(e) {
       produto.fornecedor_nome,
       produto.foto_url,
       produto.item_type,
-      produto.dimensoes_cm
+      produto.dimensoes_cm,
+      produto.fotos_json
     ]);
 
-    return _jsonResponse({ ok: true, produto: produto, image_url: fotoUrl });
+    return _jsonResponse({ ok: true, produto: produto, image_url: fotoUrl, image_urls: fotoUrls });
   }
 
   if (action === "add_ideia") {
@@ -655,7 +704,8 @@ function doPost(e) {
           p.supplier_name || "",
           p.image_url || "",
           p.item_type || "3d",
-          p.dimensions_cm || ""
+          p.dimensions_cm || "",
+          JSON.stringify(Array.isArray(p.image_urls) && p.image_urls.length ? p.image_urls : (p.image_url ? [p.image_url] : []))
         ];
       });
     }
@@ -665,6 +715,9 @@ function doPost(e) {
   if (action === "add_produto") {
     const sh = ss.getSheetByName("Produtos");
     const nextId = _nextNumericId(sh);
+    const urls = Array.isArray(body.foto_urls) && body.foto_urls.length
+      ? body.foto_urls
+      : (body.foto_url ? [String(body.foto_url)] : []);
     sh.appendRow([
       nextId,
       String(body.sku || _gerarProximoSkuServer(sh, body.nome || "Produto")),
@@ -679,9 +732,10 @@ function doPost(e) {
       String(body.subcategoria || ""),
       body.fornecedor_id || "",
       String(body.fornecedor_nome || ""),
-      String(body.foto_url || ""),
+      String(urls[0] || ""),
       String(body.item_type || "revenda"),
-      String(body.dimensoes_cm || "")
+      String(body.dimensoes_cm || ""),
+      JSON.stringify(urls)
     ]);
     return _jsonResponse({ ok: true, id: nextId });
   }

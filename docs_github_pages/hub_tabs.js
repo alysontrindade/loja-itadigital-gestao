@@ -1,4 +1,4 @@
-import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.2.0";
+import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.3.0";
 
 export function createHubController({ meta, refreshSummary, switchTab, reloadModels, onSubcategoriesChanged, applyModelSubcatFilter }) {
   const hubState = {
@@ -925,6 +925,10 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     const grid = document.getElementById("catalog-grid");
     grid.innerHTML = catData.items
       .map((c) => {
+        const photos = Array.isArray(c.image_urls) && c.image_urls.length
+          ? c.image_urls.filter(Boolean)
+          : (c.image_url ? [c.image_url] : []);
+        const coverUrl = photos[0] || "";
         const catFallback = (msg, hiddenByDefault) => `
           <div class="card-thumb-fallback"${hiddenByDefault ? ' style="display:none;"' : ""}>
             <span>${escapeHtml(msg)}</span>
@@ -937,11 +941,16 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
         <article class="card">
           <div class="card-thumb">
             ${
-              c.image_url
-                ? `<img src="${escapeHtml(c.image_url)}" alt="${escapeHtml(c.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true; this.nextElementSibling.style.display='flex';" />${catFallback("Link indisponível", true)}`
+              coverUrl
+                ? `<img class="cat-card-img" data-id="${c.id}" data-idx="0" src="${escapeHtml(coverUrl)}" alt="${escapeHtml(c.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.hidden=true; this.nextElementSibling.style.display='flex';" />${catFallback("Link indisponível", true)}`
                 : catFallback("Ita Arte 3D • sem imagem", false)
             }
             ${c.code ? `<span class="thumb-source">${escapeHtml(c.code)}</span>` : ""}
+            ${
+              photos.length > 1
+                ? `<button class="btn btn-secondary btn-xs cat-photo-cycle-btn" data-id="${c.id}" type="button" style="position:absolute;left:8px;bottom:8px;z-index:3;opacity:0.92;">📷 1/${photos.length} ▸</button>`
+                : ""
+            }
             <span class="thumb-status ${c.stock_qty > 0 ? "status-impresso" : "status-na-fila"}">${c.stock_qty > 0 ? `Pronta entrega: ${c.stock_qty}` : "Sob encomenda"}</span>
           </div>
           <div class="card-body">
@@ -975,6 +984,22 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
       `;
       })
       .join("");
+
+    grid.querySelectorAll(".cat-photo-cycle-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const c = hubState.catalog.find((x) => x.id === Number(btn.dataset.id));
+        if (!c) return;
+        const photos = Array.isArray(c.image_urls) && c.image_urls.length ? c.image_urls.filter(Boolean) : (c.image_url ? [c.image_url] : []);
+        if (photos.length <= 1) return;
+        const img = btn.closest(".card-thumb")?.querySelector(".cat-card-img");
+        if (!img) return;
+        const nextIdx = (Number(img.dataset.idx || 0) + 1) % photos.length;
+        img.dataset.idx = String(nextIdx);
+        img.src = photos[nextIdx];
+        btn.textContent = `📷 ${nextIdx + 1}/${photos.length} ▸`;
+      });
+    });
 
     grid.querySelectorAll(".cat-sell-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1808,6 +1833,12 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
         catFormClassificationsDirty || catFormClassifications.length > 1
           ? catFormClassifications
           : [{ category: curCat, subcategory: curSub }];
+      const existingProd = id ? hubState.catalog.find((x) => Number(x.id) === Number(id)) : null;
+      const editedImg = document.getElementById("cat-image").value.trim();
+      let imageUrls = existingProd && Array.isArray(existingProd.image_urls) ? [...existingProd.image_urls] : [];
+      if (editedImg) {
+        imageUrls = [editedImg, ...imageUrls.filter((u) => u !== editedImg)];
+      }
       const body = {
         code: document.getElementById("cat-code").value.trim(),
         model_id: document.getElementById("cat-model-id").value ? Number(document.getElementById("cat-model-id").value) : null,
@@ -1823,7 +1854,8 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
         sale_price_brl: mode === "manual" ? Number(document.getElementById("cat-manual-price").value || 0) : null,
         extras_cost_brl: Number(document.getElementById("cat-extras").value || 0),
         stock_qty: Number(document.getElementById("cat-stock").value || 0),
-        image_url: document.getElementById("cat-image").value.trim(),
+        image_url: editedImg,
+        image_urls: imageUrls,
       };
       await apiJson(id ? `/api/catalog/${id}` : "/api/catalog", { method: id ? "PATCH" : "POST", body: JSON.stringify(body) });
       document.getElementById("catalog-backdrop").hidden = true;

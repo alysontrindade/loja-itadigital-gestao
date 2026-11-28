@@ -4,8 +4,8 @@ import {
   calcularLucroMargem,
   gerarProximoSku,
   skuJaExiste,
-} from "./sku_utils.js?v=2.2.0";
-import { apiJson, escapeHtml, formatBrl, showToast } from "./utils.js?v=2.2.0";
+} from "./sku_utils.js?v=2.3.0";
+import { apiJson, escapeHtml, formatBrl, showToast } from "./utils.js?v=2.3.0";
 
 const DEFAULT_API_URL =
   "https://script.google.com/macros/s/AKfycbwK6zoPDcH91TFfHZzBCQTsgnul7tTJsdAnVVu_bwCk6AHCxGWpEKm9ByNX5_lx7JN-dQ/exec";
@@ -13,13 +13,12 @@ const LEGACY_API_URL =
   "https://script.google.com/macros/s/AKfycbzj7BsmnH8WLBWh1z6iW5yhjDx5WKXVzLnEDoemlVU_i1T1hRuExBz5hyq6BO5QwXWUVw/exec";
 const STORAGE_URL_KEY = "loja_itadigital_sheets_api_url";
 const STORAGE_PIN_KEY = "loja_itadigital_store_pin";
+const MAX_PHOTOS = 6;
 
 const state = {
   apiUrl: "",
   pin: "",
-  imageBase64: "",
-  imageMime: "image/jpeg",
-  imageDataUrl: "",
+  photos: [], // [{ id, base64, mimeType, dataUrl }] — índice 0 é sempre a foto de capa
   skuManualOverride: false,
   localCatalog: [],
   remoteCatalog: [],
@@ -53,7 +52,6 @@ function parseDecimalInput(raw) {
     .replace(/\s+/g, "")
     .replace(/^R\$/i, "");
   if (!cleaned) return 0;
-  // Se tiver vírgula e ponto, assume ponto como milhar e vírgula como decimal
   let norm = cleaned;
   if (norm.includes(",") && norm.includes(".")) {
     norm = norm.replaceAll(".", "").replace(",", ".");
@@ -93,6 +91,66 @@ function setAiBanner(mode, text) {
   box.hidden = false;
   box.className = `ai-banner ${mode}`;
   txt.textContent = text;
+}
+
+function renderPhotosUi() {
+  const prev = document.getElementById("qr-photo-preview");
+  const placeholder = document.getElementById("qr-photo-placeholder");
+  const strip = document.getElementById("qr-thumbs-strip");
+  const countEl = document.getElementById("qr-photo-count");
+  const reanalyzeBtn = document.getElementById("qr-reanalyze-btn");
+
+  if (countEl) countEl.textContent = `${state.photos.length}/${MAX_PHOTOS}`;
+  if (reanalyzeBtn) reanalyzeBtn.hidden = state.photos.length === 0;
+
+  if (!state.photos.length) {
+    prev.hidden = true;
+    prev.src = "";
+    placeholder.hidden = false;
+    strip.hidden = true;
+    strip.innerHTML = "";
+    return;
+  }
+
+  prev.src = state.photos[0].dataUrl;
+  prev.hidden = false;
+  placeholder.hidden = true;
+
+  strip.hidden = false;
+  strip.innerHTML = state.photos
+    .map(
+      (ph, idx) => `
+      <div class="thumb-item ${idx === 0 ? "is-cover" : ""}" data-photo-idx="${idx}" title="${
+        idx === 0 ? "Foto de capa" : "Toque para definir como capa"
+      }">
+        <img src="${ph.dataUrl}" alt="Foto ${idx + 1}" />
+        ${idx === 0 ? `<span class="thumb-cap">CAPA</span>` : ""}
+        <button class="thumb-del" type="button" data-del-photo="${idx}" title="Remover foto">×</button>
+      </div>`
+    )
+    .join("");
+
+  strip.querySelectorAll(".thumb-del").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.delPhoto);
+      state.photos.splice(idx, 1);
+      renderPhotosUi();
+      if (!state.photos.length) setAiBanner(null, "");
+    });
+  });
+
+  strip.querySelectorAll(".thumb-item").forEach((box) => {
+    box.addEventListener("click", () => {
+      const idx = Number(box.dataset.photoIdx);
+      if (idx > 0 && idx < state.photos.length) {
+        const [picked] = state.photos.splice(idx, 1);
+        state.photos.unshift(picked);
+        renderPhotosUi();
+        showToast("Foto definida como capa do produto.");
+      }
+    });
+  });
 }
 
 function renderCategoriesSelect(selected = "") {
@@ -184,16 +242,34 @@ function updateLiveProfit() {
   margEl.textContent = `${margem_pct}%`;
 }
 
+function parseRemotePhotos(p) {
+  const list = [];
+  if (p.fotos_json) {
+    try {
+      const arr = typeof p.fotos_json === "string" ? JSON.parse(p.fotos_json) : p.fotos_json;
+      if (Array.isArray(arr)) {
+        for (const u of arr) {
+          if (u) list.push(String(u));
+        }
+      }
+    } catch {
+      // ignora JSON inválido
+    }
+  }
+  if (!list.length && p.foto_url) list.push(String(p.foto_url));
+  return list;
+}
+
 function renderRecentProducts() {
   const wrap = document.getElementById("qr-recent-list");
   const countEl = document.getElementById("qr-recent-count");
   if (!wrap || !countEl) return;
 
-  // Combina remotos + locais sem duplicar SKU
   const bySku = new Map();
   for (const p of state.remoteCatalog) {
     const k = String(p.sku || p.id || "").toUpperCase();
     if (!k) continue;
+    const fotos = parseRemotePhotos(p);
     bySku.set(k, {
       sku: p.sku || `#${p.id}`,
       nome: p.nome,
@@ -202,12 +278,14 @@ function renderRecentProducts() {
       preco: Number(p.preco_brl || 0),
       estoque: Number(p.estoque || 0),
       fornecedor: p.fornecedor_nome || "",
-      foto: p.foto_url || "",
+      foto: fotos[0] || "",
+      fotoCount: fotos.length,
     });
   }
   for (const c of state.localCatalog) {
     const k = String(c.code || c.id || "").toUpperCase();
     if (!k || bySku.has(k)) continue;
+    const fotos = Array.isArray(c.image_urls) && c.image_urls.length ? c.image_urls : (c.image_url ? [c.image_url] : []);
     bySku.set(k, {
       sku: c.code || `#${c.id}`,
       nome: c.name,
@@ -216,7 +294,8 @@ function renderRecentProducts() {
       preco: Number(c.sale_price_brl || 0),
       estoque: Number(c.stock_qty || 0),
       fornecedor: c.supplier_name || "",
-      foto: c.image_url || "",
+      foto: fotos[0] || "",
+      fotoCount: fotos.length,
     });
   }
 
@@ -238,7 +317,10 @@ function renderRecentProducts() {
             : `<div class="recent-thumb" style="display:grid;place-items:center;font-size:11px;color:var(--fg-2);">${escapeHtml(item.sku)}</div>`
         }
         <div class="recent-meta">
-          <div class="recent-title"><span style="color:var(--cyan);font-family:monospace;">${escapeHtml(item.sku)}</span> · ${escapeHtml(item.nome)}</div>
+          <div class="recent-title">
+            <span style="color:var(--cyan);font-family:monospace;">${escapeHtml(item.sku)}</span> · ${escapeHtml(item.nome)}
+            ${item.fotoCount > 1 ? ` <span class="photo-count-pill">📷 ${item.fotoCount}</span>` : ""}
+          </div>
           <div class="recent-sub tnum">
             Compra: ${formatBrl(item.custo)} · Venda: <strong style="color:var(--success);">${formatBrl(item.preco)}</strong> · Estq: ${item.estoque}${
               item.fornecedor ? ` · ${escapeHtml(item.fornecedor)}` : ""
@@ -251,10 +333,10 @@ function renderRecentProducts() {
 }
 
 /**
- * Redimensiona e comprime foto no celular usando canvas (máx 900px, JPEG 0.78)
- * para economizar 4G, caber com folga no Apps Script e agilizar a IA.
+ * Redimensiona e comprime cada foto no celular usando canvas (máx 850px, JPEG 0.76)
+ * para enviar até 6 fotos rápidas pelo 4G sem pesar o Apps Script.
  */
-function compressImageFile(file, maxDim = 900, quality = 0.78) {
+function compressImageFile(file, maxDim = 850, quality = 0.76) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -341,13 +423,13 @@ async function loadInitialData() {
     } else {
       setStatusPill("Conectado (Planilha + Drive + IA)", "ok");
     }
-  } catch (err) {
+  } catch {
     setStatusPill("Planilha offline (modo local)", "warn");
   }
 }
 
 async function runAiAnalysis() {
-  if (!state.imageBase64) return;
+  if (!state.photos.length) return;
   if (!state.apiUrl) {
     setAiBanner("warn", "Sem URL da nuvem: preencha os campos manualmente.");
     return;
@@ -355,13 +437,14 @@ async function runAiAnalysis() {
 
   state.analyzing = true;
   document.getElementById("qr-reanalyze-btn").hidden = false;
-  setAiBanner("loading", "Analisando foto com Gemini IA...");
+  setAiBanner("loading", `Analisando ${state.photos.length} foto(s) com Gemini IA...`);
 
   try {
     const res = await callBackendPost({
       action: "analyze_photo",
-      image_base64: state.imageBase64,
-      mime_type: state.imageMime,
+      images: state.photos.map((p) => ({ base64: p.base64, mime_type: p.mimeType })),
+      image_base64: state.photos[0].base64,
+      mime_type: state.photos[0].mimeType,
       categories: LOJA_CATEGORIES,
     });
 
@@ -386,14 +469,12 @@ async function runAiAnalysis() {
 
     state.skuManualOverride = false;
     const skuLocal = gerarProximoSku(document.getElementById("qr-name").value, getAllKnownSkus());
-    // Usa o maior entre sugestão do servidor e local para garantir zero conflito
-    const chosenSku = res.sku_sugerido && !skuJaExiste(res.sku_sugerido, getAllKnownSkus())
-      ? res.sku_sugerido
-      : skuLocal;
+    const chosenSku =
+      res.sku_sugerido && !skuJaExiste(res.sku_sugerido, getAllKnownSkus()) ? res.sku_sugerido : skuLocal;
     document.getElementById("qr-sku").value = chosenSku;
     updateSkuValidationBadge();
 
-    setAiBanner("ok", "IA preencheu! Agora digite compra, venda e fornecedor.");
+    setAiBanner("ok", "IA preencheu! Adicione mais fotos ou informe compra, venda e fornecedor.");
   } catch (err) {
     setAiBanner("warn", `IA indisponível (${err.message}). Preencha manualmente.`);
   } finally {
@@ -401,38 +482,52 @@ async function runAiAnalysis() {
   }
 }
 
-async function handleSelectedPhoto(file) {
-  if (!file) return;
+async function handleSelectedPhotos(fileList) {
+  const files = Array.from(fileList || []).filter(Boolean);
+  if (!files.length) return;
+
+  const wasEmpty = state.photos.length === 0;
+  const slotsLeft = MAX_PHOTOS - state.photos.length;
+  if (slotsLeft <= 0) {
+    showToast(`Limite máximo de ${MAX_PHOTOS} fotos por produto atingido.`);
+    return;
+  }
+
+  const toProcess = files.slice(0, slotsLeft);
+  if (files.length > slotsLeft) {
+    showToast(`Apenas as primeiras ${slotsLeft} foto(s) foram adicionadas (limite ${MAX_PHOTOS}).`);
+  }
+
   try {
-    const compressed = await compressImageFile(file, 900, 0.78);
-    state.imageBase64 = compressed.base64;
-    state.imageMime = compressed.mimeType;
-    state.imageDataUrl = compressed.dataUrl;
+    for (const file of toProcess) {
+      const compressed = await compressImageFile(file, 850, 0.76);
+      state.photos.push({
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        base64: compressed.base64,
+        mimeType: compressed.mimeType,
+        dataUrl: compressed.dataUrl,
+      });
+    }
+    renderPhotosUi();
 
-    const prev = document.getElementById("qr-photo-preview");
-    prev.src = compressed.dataUrl;
-    prev.hidden = false;
-    document.getElementById("qr-photo-placeholder").hidden = true;
-    document.getElementById("qr-reanalyze-btn").hidden = false;
-
-    await runAiAnalysis();
+    if (wasEmpty) {
+      await runAiAnalysis();
+    } else {
+      setAiBanner("ok", `${state.photos.length} fotos anexadas! Toque em "↻ Analisar todas c/ IA" se quiser atualizar a descrição.`);
+    }
   } catch (err) {
-    showToast(err.message || "Erro ao carregar foto.");
+    showToast(err.message || "Erro ao carregar foto(s).");
   }
 }
 
 function resetFormForNextPhoto() {
   const keptSupplier = document.getElementById("qr-supplier").value;
-  state.imageBase64 = "";
-  state.imageDataUrl = "";
+  state.photos = [];
   state.skuManualOverride = false;
 
   document.getElementById("qr-camera-input").value = "";
   document.getElementById("qr-gallery-input").value = "";
-  document.getElementById("qr-photo-preview").hidden = true;
-  document.getElementById("qr-photo-preview").src = "";
-  document.getElementById("qr-photo-placeholder").hidden = false;
-  document.getElementById("qr-reanalyze-btn").hidden = true;
+  renderPhotosUi();
   setAiBanner(null, "");
 
   document.getElementById("qr-name").value = "";
@@ -498,10 +593,10 @@ async function saveProduct(goToNext) {
   const nextBtn = document.getElementById("qr-save-next-btn");
   stayBtn.disabled = true;
   nextBtn.disabled = true;
-  nextBtn.textContent = "Salvando...";
+  nextBtn.textContent = state.photos.length > 1 ? `Enviando ${state.photos.length} fotos...` : "Salvando...";
 
   try {
-    let driveImageUrl = "";
+    let driveImageUrls = [];
     let remoteSaved = null;
 
     if (state.apiUrl) {
@@ -518,8 +613,9 @@ async function saveProduct(goToNext) {
         estoque,
         fornecedor_id: fornecedorId,
         fornecedor_nome: fornecedorNome,
-        image_base64: state.imageBase64,
-        mime_type: state.imageMime,
+        images: state.photos.map((p) => ({ base64: p.base64, mime_type: p.mimeType })),
+        image_base64: state.photos[0]?.base64 || "",
+        mime_type: state.photos[0]?.mimeType || "image/jpeg",
       });
 
       if (res.pin_required && !res.pin_ok) {
@@ -529,11 +625,16 @@ async function saveProduct(goToNext) {
       if (!res.ok) {
         throw new Error(res.error || "Erro ao salvar na Planilha Google.");
       }
-      driveImageUrl = res.image_url || "";
+      if (Array.isArray(res.image_urls) && res.image_urls.length) {
+        driveImageUrls = res.image_urls;
+      } else if (res.image_url) {
+        driveImageUrls = [res.image_url];
+      }
       remoteSaved = res.produto || null;
     }
 
-    // Salva também no catálogo local (IndexedDB) para ficar disponível no PDV e aba Catálogo
+    const finalUrls = driveImageUrls.length ? driveImageUrls : state.photos.map((p) => p.dataUrl);
+
     const localCreated = await apiJson("/api/catalog", {
       method: "POST",
       body: JSON.stringify({
@@ -550,7 +651,8 @@ async function saveProduct(goToNext) {
         stock_qty: estoque,
         supplier_id: fornecedorId || null,
         supplier_name: fornecedorNome,
-        image_url: driveImageUrl || state.imageDataUrl,
+        image_url: finalUrls[0] || "",
+        image_urls: finalUrls,
       }),
     });
 
@@ -558,7 +660,11 @@ async function saveProduct(goToNext) {
     if (remoteSaved) state.remoteCatalog.push(remoteSaved);
     renderRecentProducts();
 
-    showToast(`Produto ${sku} salvo${driveImageUrl ? " (Planilha + Drive)" : " (Local)"}!`);
+    showToast(
+      `Produto ${sku} salvo${finalUrls.length > 1 ? ` com ${finalUrls.length} fotos` : ""}${
+        driveImageUrls.length ? " (Planilha + Drive)" : " (Local)"
+      }!`
+    );
 
     if (goToNext) {
       resetFormForNextPhoto();
@@ -577,6 +683,7 @@ async function saveProduct(goToNext) {
 
 function bindEvents() {
   renderCategoriesSelect(LOJA_CATEGORIES[0]);
+  renderPhotosUi();
 
   document.getElementById("qr-take-photo-btn").addEventListener("click", () => {
     document.getElementById("qr-camera-input").click();
@@ -585,10 +692,12 @@ function bindEvents() {
     document.getElementById("qr-gallery-input").click();
   });
   document.getElementById("qr-camera-input").addEventListener("change", (e) => {
-    handleSelectedPhoto(e.target.files?.[0]);
+    handleSelectedPhotos(e.target.files);
+    e.target.value = "";
   });
   document.getElementById("qr-gallery-input").addEventListener("change", (e) => {
-    handleSelectedPhoto(e.target.files?.[0]);
+    handleSelectedPhotos(e.target.files);
+    e.target.value = "";
   });
   document.getElementById("qr-reanalyze-btn").addEventListener("click", runAiAnalysis);
 
@@ -641,7 +750,6 @@ function bindEvents() {
     el.value = String(Math.max(0, Number(el.value || 0) + 1));
   });
 
-  // Novo fornecedor inline
   document.getElementById("qr-toggle-new-sup-btn").addEventListener("click", () => {
     const box = document.getElementById("qr-new-sup-box");
     box.hidden = !box.hidden;
@@ -690,7 +798,6 @@ function bindEvents() {
   document.getElementById("qr-save-next-btn").addEventListener("click", () => saveProduct(true));
   document.getElementById("qr-sync-now-btn").addEventListener("click", loadInitialData);
 
-  // PIN form
   document.getElementById("qr-pin-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const entered = document.getElementById("qr-pin-input").value.trim();
@@ -714,7 +821,6 @@ function bindEvents() {
     }
   });
 
-  // Config modal
   document.getElementById("qr-open-config-btn").addEventListener("click", () => {
     document.getElementById("qr-cfg-url").value = state.apiUrl || DEFAULT_API_URL;
     document.getElementById("qr-cfg-pin").value = state.pin || "";
