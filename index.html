@@ -4,8 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Loja ItaDigital &amp; Ita Arte 3D — Hub Completo de Impressão 3D</title>
+  <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./ita-arte-3d.ico" />
-  <link rel="stylesheet" href="./styles.css?v=2.1.0" />
+  <link rel="stylesheet" href="./styles.css?v=2.2.0" />
 </head>
 <body>
   <header class="topbar">
@@ -21,9 +22,10 @@
 
         <div class="topbar-actions">
           <span class="sheets-status-pill" id="connStatus">Planilha Google...</span>
+          <a class="btn btn-accent btn-sm" href="./cadastro-rapido.html">📸 Cadastro Rápido (Foto)</a>
           <a class="btn btn-secondary btn-sm" href="./catalogo-publico.html" target="_blank" rel="noopener noreferrer">Catálogo Público / PDF</a>
           <button id="open-ext-modal-btn" class="btn btn-secondary btn-sm" type="button">Extensão Chrome</button>
-          <button id="quick-new-job-btn" class="btn btn-accent btn-sm" type="button">+ Na Fila</button>
+          <button id="quick-new-job-btn" class="btn btn-primary btn-sm" type="button">+ Na Fila</button>
         </div>
       </div>
 
@@ -82,6 +84,7 @@
           <p class="brand-sub">Visão unificada da loja física/online, fila de impressão 3D, filamentos, cotações e aniversariantes.</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a class="btn btn-accent btn-sm" href="./cadastro-rapido.html">📸 Cadastrar Produto c/ Foto</a>
           <button class="btn btn-primary btn-sm" data-dash-go="quotes" type="button">+ Nova Cotação 3D</button>
           <button class="btn btn-accent btn-sm" data-dash-go="orders" type="button">+ Novo Pedido / PDV</button>
           <button class="btn btn-secondary btn-sm" data-dash-go="queue" type="button">Ver Fila 3D</button>
@@ -717,6 +720,7 @@
           </select>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <a class="btn btn-accent btn-sm" href="./cadastro-rapido.html">📸 Cadastro Rápido (Foto)</a>
           <button id="catalog-manage-subs-btn" class="btn btn-secondary btn-sm" type="button">Gerenciar Subcategorias</button>
           <button id="catalog-import-ita-btn" class="btn btn-secondary btn-sm" type="button">Sincronizar catalogo-ita-arte-3d</button>
           <button id="sale-add-btn" class="btn btn-accent btn-sm" type="button">+ Registrar Venda</button>
@@ -1657,7 +1661,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js?v=2.1.0"></script>
-  <script type="module" src="./sheets_bridge.js?v=2.1.0"></script>
+  <script type="module" src="./app.js?v=2.2.0"></script>
+  <script type="module" src="./sheets_bridge.js?v=2.2.1"></script>
 </body>
 </html>

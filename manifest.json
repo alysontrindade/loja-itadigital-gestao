@@ -1,0 +1,23 @@
+{
+  "name": "Ita Arte 3D — Cadastro Rápido de Produtos",
+  "short_name": "Cadastro Ita3D",
+  "description": "Cadastro rápido de produtos por foto com IA, SKU automático e sincronização em nuvem.",
+  "start_url": "./cadastro-rapido.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#000000",
+  "theme_color": "#0070f3",
+  "icons": [
+    {
+      "src": "./media/catalog/logo-ita-arte-3d.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    },
+    {
+      "src": "./ita-arte-3d.ico",
+      "sizes": "64x64 32x32 16x16",
+      "type": "image/x-icon"
+    }
+  ]
+}

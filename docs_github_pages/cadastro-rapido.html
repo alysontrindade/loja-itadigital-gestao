@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#0070f3" />
+  <title>Cadastro Rápido por Foto — Ita Arte 3D</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./ita-arte-3d.ico" />
+  <link rel="apple-touch-icon" href="./media/catalog/logo-ita-arte-3d.jpg" />
+  <link rel="stylesheet" href="./cadastro-rapido.css?v=2.2.0" />
+</head>
+<body>
+  <header class="qr-header">
+    <div class="qr-header-inner">
+      <div class="qr-brand">
+        <div class="qr-logo" aria-hidden="true">IA3D</div>
+        <div class="qr-title-wrap">
+          <h1>Cadastro Rápido (Foto)</h1>
+          <span id="qr-conn-status" class="qr-status">Conectando à Planilha...</span>
+        </div>
+      </div>
+      <div class="qr-header-actions">
+        <button id="qr-open-config-btn" class="btn btn-sm" type="button" title="Configurar URL e PIN">⚙️</button>
+        <a class="btn btn-sm" href="./index.html">← Hub</a>
+      </div>
+    </div>
+  </header>
+
+  <main class="qr-main">
+    <form id="qr-form" autocomplete="off">
+      <!-- CARD 1: FOTO + IA -->
+      <section class="qr-card" style="margin-bottom:14px;">
+        <div class="qr-card-head">
+          <h2>1. Foto do Produto</h2>
+          <button id="qr-reanalyze-btn" class="btn btn-sm" type="button" hidden>↻ Reanalisar IA</button>
+        </div>
+
+        <div class="photo-drop" id="qr-photo-drop">
+          <img id="qr-photo-preview" class="photo-preview" alt="Prévia do produto" hidden />
+          <div id="qr-photo-placeholder">
+            <div style="font-size:28px;">📸</div>
+            <div style="font-weight:700;">Tire uma foto ou escolha da galeria</div>
+            <div style="font-size:12px; color:var(--fg-2);">A IA preenche nome, descrição, categoria e gera o SKU sozinha.</div>
+          </div>
+        </div>
+
+        <input id="qr-camera-input" type="file" accept="image/*" capture="environment" hidden />
+        <input id="qr-gallery-input" type="file" accept="image/*" hidden />
+
+        <div class="photo-actions">
+          <button id="qr-take-photo-btn" class="btn btn-accent" type="button">📸 Tirar Foto</button>
+          <button id="qr-pick-gallery-btn" class="btn" type="button">🖼️ Galeria</button>
+        </div>
+
+        <div id="qr-ai-banner" class="ai-banner loading" hidden>
+          <span id="qr-ai-text">Analisando foto com Gemini IA...</span>
+        </div>
+      </section>
+
+      <!-- CARD 2: IDENTIFICAÇÃO & SKU -->
+      <section class="qr-card" style="margin-bottom:14px;">
+        <div class="qr-card-head">
+          <h2>2. Identificação &amp; SKU</h2>
+          <span id="qr-sku-badge" class="badge badge-ok">SKU pronto</span>
+        </div>
+
+        <div class="field">
+          <label for="qr-name">Nome do Produto *</label>
+          <input id="qr-name" class="input" type="text" placeholder="Ex: Copo Térmico Inox 1200ml" required />
+        </div>
+
+        <div class="row-sku">
+          <div class="field">
+            <label for="qr-sku">SKU (2 letras + 2 números) *</label>
+            <input id="qr-sku" class="input sku-input" type="text" placeholder="CT01" required />
+          </div>
+          <button id="qr-regen-sku-btn" class="btn" type="button" title="Gerar SKU pelas iniciais do nome">↻ Gerar</button>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="qr-category">Categoria</label>
+            <select id="qr-category" class="select"></select>
+          </div>
+          <div class="field">
+            <label for="qr-item-type">Tipo</label>
+            <select id="qr-item-type" class="select">
+              <option value="revenda">Revenda / Loja</option>
+              <option value="3d">Impressão 3D</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="qr-new-cat-wrap" class="field" hidden>
+          <label for="qr-new-cat-input">Nova Categoria</label>
+          <input id="qr-new-cat-input" class="input" type="text" placeholder="Digite o nome da nova categoria" />
+        </div>
+
+        <div class="field">
+          <label for="qr-subcategory">Subcategoria (opcional)</label>
+          <input id="qr-subcategory" class="input" type="text" placeholder="Ex: Copos &amp; Garrafas, Fones TWS..." />
+        </div>
+
+        <div class="field">
+          <label for="qr-description">Descrição Comercial</label>
+          <textarea id="qr-description" class="textarea" placeholder="Descrição extraída automaticamente ou editável..."></textarea>
+        </div>
+      </section>
+
+      <!-- CARD 3: PREÇO, FORNECEDOR & ESTOQUE -->
+      <section class="qr-card" style="margin-bottom:14px;">
+        <div class="qr-card-head">
+          <h2>3. Preço &amp; Fornecedor</h2>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="qr-cost">Preço Compra (R$) *</label>
+            <input id="qr-cost" class="input tnum" type="text" inputmode="decimal" placeholder="0,00" value="0" required />
+          </div>
+          <div class="field">
+            <label for="qr-price">Preço Venda (R$) *</label>
+            <input id="qr-price" class="input tnum" type="text" inputmode="decimal" placeholder="0,00" required />
+          </div>
+        </div>
+
+        <div class="markup-chips" aria-label="Atalhos de lucro sobre compra">
+          <button class="chip-btn" type="button" data-markup="100">+100%</button>
+          <button class="chip-btn" type="button" data-markup="150">+150%</button>
+          <button class="chip-btn" type="button" data-markup="200">+200%</button>
+          <button class="chip-btn" type="button" id="qr-round90-btn">Arredondar ,90</button>
+        </div>
+
+        <div class="profit-strip tnum">
+          <span>Lucro unitário: <strong id="qr-profit-val" style="color:var(--success);">R$ 0,00</strong></span>
+          <span>Margem: <strong id="qr-margin-val" style="color:var(--cyan);">0%</strong></span>
+        </div>
+
+        <div class="field">
+          <label for="qr-supplier">
+            <span>Fornecedor</span>
+            <button id="qr-toggle-new-sup-btn" class="btn btn-sm" style="min-height:28px; font-size:12px;" type="button">+ Novo Fornecedor</button>
+          </label>
+          <select id="qr-supplier" class="select"></select>
+        </div>
+
+        <div id="qr-new-sup-box" class="inline-box" hidden>
+          <div style="font-size:12px; font-weight:700; color:var(--cyan);">Cadastrar Novo Fornecedor na Hora</div>
+          <input id="qr-new-sup-name" class="input" type="text" placeholder="Nome do fornecedor *" />
+          <div class="row-2">
+            <input id="qr-new-sup-wa" class="input tnum" type="text" placeholder="WhatsApp (opcional)" />
+            <input id="qr-new-sup-city" class="input" type="text" placeholder="Cidade/UF (opcional)" />
+          </div>
+          <div class="row-2">
+            <button id="qr-cancel-sup-btn" class="btn btn-sm" type="button">Cancelar</button>
+            <button id="qr-save-sup-btn" class="btn btn-primary btn-sm" type="button">Salvar Fornecedor</button>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="qr-stock">Quantidade Inicial em Estoque</label>
+          <div class="stepper">
+            <button id="qr-stock-minus" class="btn" type="button">-</button>
+            <input id="qr-stock" class="input tnum" type="number" min="0" step="1" value="1" />
+            <button id="qr-stock-plus" class="btn" type="button">+</button>
+          </div>
+        </div>
+      </section>
+    </form>
+
+    <!-- ÚLTIMOS CADASTRADOS -->
+    <section class="qr-card">
+      <div class="qr-card-head">
+        <h2>Últimos Cadastrados (<span id="qr-recent-count" class="tnum">0</span>)</h2>
+        <button id="qr-sync-now-btn" class="btn btn-sm" type="button">↻ Atualizar</button>
+      </div>
+      <div id="qr-recent-list" class="recent-list">
+        <div style="color:var(--fg-2); font-size:13px;">Carregando produtos...</div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="sticky-footer">
+    <div class="sticky-footer-inner">
+      <button id="qr-save-stay-btn" class="btn" type="button">Salvar</button>
+      <button id="qr-save-next-btn" class="btn btn-primary" type="button">Salvar e Próxima Foto →</button>
+    </div>
+  </footer>
+
+  <!-- MODAL DE PIN DA LOJA -->
+  <div id="qr-pin-backdrop" class="modal-backdrop" hidden>
+    <form id="qr-pin-form" class="modal-card">
+      <h2>🔒 Acesso da Loja</h2>
+      <p style="margin:0; font-size:13px; color:var(--fg-2);">
+        Digite o PIN rápido da loja (configurado no Apps Script) para liberar a câmera com IA e salvar produtos.
+      </p>
+      <input id="qr-pin-input" class="input tnum" type="password" inputmode="numeric" placeholder="PIN (ex: 1234)" required />
+      <div id="qr-pin-error" style="font-size:12px; color:var(--danger);" hidden></div>
+      <button class="btn btn-primary" type="submit">Desbloquear Celular</button>
+    </form>
+  </div>
+
+  <!-- MODAL CONFIGURAÇÕES -->
+  <div id="qr-config-backdrop" class="modal-backdrop" hidden>
+    <form id="qr-config-form" class="modal-card">
+      <h2>⚙️ Conexão &amp; PIN</h2>
+      <div class="field">
+        <label for="qr-cfg-url">URL Web App do Google Apps Script (/exec)</label>
+        <input id="qr-cfg-url" class="input" type="url" required />
+      </div>
+      <div class="field">
+        <label for="qr-cfg-pin">PIN da Loja salvo neste aparelho</label>
+        <input id="qr-cfg-pin" class="input tnum" type="password" inputmode="numeric" placeholder="Deixe vazio se não usar PIN" />
+      </div>
+      <div class="row-2">
+        <button id="qr-cfg-close-btn" class="btn" type="button">Fechar</button>
+        <button class="btn btn-primary" type="submit">Salvar e Reconectar</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script type="module" src="./cadastro-rapido.js?v=2.2.1"></script>
+</body>
+</html>

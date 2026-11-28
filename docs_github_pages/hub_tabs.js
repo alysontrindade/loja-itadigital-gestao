@@ -1,4 +1,4 @@
-import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.1.0";
+import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.2.0";
 
 export function createHubController({ meta, refreshSummary, switchTab, reloadModels, onSubcategoriesChanged, applyModelSubcatFilter }) {
   const hubState = {
@@ -952,10 +952,15 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
             ${renderCatExtraBadges(c)}
             <h3 class="card-title">${escapeHtml(c.name)}</h3>
             <div class="specs-strip tnum">
-              <span class="spec-pill">Filamento: <strong>${formatGrams(c.filament_grams)}</strong></span>
-              <span class="spec-pill">Custo est.: <strong>${formatBrl(c.unit_cost_brl)}</strong></span>
-              <span class="spec-pill">Lucro est.: <strong>${formatBrl(c.estimated_profit_brl)}</strong></span>
+              ${
+                c.item_type === "revenda" || c.supplier_name
+                  ? `<span class="spec-pill">Fornecedor: <strong>${escapeHtml(c.supplier_name || "Loja / Revenda")}</strong></span>`
+                  : `<span class="spec-pill">Filamento: <strong>${formatGrams(c.filament_grams)}</strong></span>`
+              }
+              <span class="spec-pill">Custo: <strong>${formatBrl(c.unit_cost_brl)}</strong></span>
+              <span class="spec-pill">Lucro: <strong>${formatBrl(c.estimated_profit_brl)}</strong></span>
             </div>
+            ${c.description || c.notes ? `<p class="rec-reason">${escapeHtml(c.description || c.notes)}</p>` : ""}
             ${c.dimensions_cm ? `<p class="rec-reason">${escapeHtml(c.dimensions_cm)}</p>` : ""}
           </div>
           <div class="card-footer">

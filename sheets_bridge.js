@@ -1,6 +1,8 @@
-import { escapeHtml, formatBrl, showToast } from "./utils.js?v=2.1.0";
+import { escapeHtml, formatBrl, showToast } from "./utils.js?v=2.2.0";
 
 const DEFAULT_API_URL =
+  "https://script.google.com/macros/s/AKfycbwK6zoPDcH91TFfHZzBCQTsgnul7tTJsdAnVVu_bwCk6AHCxGWpEKm9ByNX5_lx7JN-dQ/exec";
+const LEGACY_API_URL =
   "https://script.google.com/macros/s/AKfycbzj7BsmnH8WLBWh1z6iW5yhjDx5WKXVzLnEDoemlVU_i1T1hRuExBz5hyq6BO5QwXWUVw/exec";
 const STORAGE_KEY = "loja_itadigital_sheets_api_url";
 
@@ -11,7 +13,12 @@ function getApiUrl() {
     localStorage.setItem(STORAGE_KEY, paramApi.trim());
     return paramApi.trim();
   }
-  return (localStorage.getItem(STORAGE_KEY) || DEFAULT_API_URL).trim();
+  const saved = (localStorage.getItem(STORAGE_KEY) || "").trim();
+  if (!saved || saved === LEGACY_API_URL) {
+    localStorage.setItem(STORAGE_KEY, DEFAULT_API_URL);
+    return DEFAULT_API_URL;
+  }
+  return saved;
 }
 
 function renderIdeias(ideias) {

@@ -1,15 +1,68 @@
 /**
  * Backend Serverless em Planilha Google (Google Apps Script)
- * Sistema Unificado: Loja ItaDigital & Ita Arte 3D (GitHub Pages + Robô Local 06h)
+ * Sistema Unificado: Loja ItaDigital & Ita Arte 3D (GitHub Pages + Cadastro Rápido Mobile + Robô Local 06h)
  *
- * COMO IMPLANTAR:
- * 1. Execute a função `inicializarBancoPlanilha()` uma vez para criar/atualizar a Planilha no Google Drive.
- * 2. Clique em "Implantar" > "Gerenciar implantações" (ou "Nova implantação") > Tipo: "App da Web".
- * 3. Executar como: "Eu (alysontrindadef@gmail.com)" | Quem pode acessar: "Qualquer pessoa".
- * 4. Copie a URL gerada (/exec) e cole na aba "Ideias 06h & Sincronização" do GitHub Pages.
+ * COMO ATUALIZAR E CONFIGURAR:
+ * 1. Cole todo este arquivo no seu projeto do Google Apps Script.
+ * 2. Execute uma vez `configurarModuloFoto("SUA_CHAVE_GEMINI_AQUI", "SEU_PIN_4_A_6_DIGITOS")`
+ *    (ou preencha as linhas em `ativarComMinhaConfiguracao()` e execute essa função 1 vez).
+ * 3. Clique em "Implantar" > "Gerenciar implantações" > Editar (ícone lápis) > Versão: "Nova versão" > "Implantar".
+ *    (Mantendo a implantação existente, a URL /exec continua exatamente a mesma!)
  */
 
 const PROP_SHEET_ID = "LOJA_ITADIGITAL_SHEET_ID";
+const PROP_GEMINI_KEY = "GEMINI_API_KEY";
+const PROP_STORE_PIN = "STORE_PIN";
+const PROP_PHOTOS_FOLDER = "DRIVE_PHOTOS_FOLDER_ID";
+
+const DEFAULT_CATEGORIES = [
+  "Celulares & Acessórios",
+  "Áudio & Eletrônicos",
+  "Térmicos & Hidratação",
+  "Perfumaria & Beleza",
+  "Óculos & Variedades",
+  "Brinquedos & Gadgets",
+  "Papelaria & Escritório",
+  "Pet (Mimos & Brinquedos)",
+  "Presentes Personalizados & Kits",
+  "Impressão 3D & Decoração",
+  "Casa Prática & Utilidades",
+  "Gamer & Setup",
+  "Religioso & Devocional",
+  "Lembrancinhas & Eventos",
+  "Brindes & Comércio Local"
+];
+
+/**
+ * Edite os dois valores abaixo e execute esta função 1 vez no editor do Apps Script
+ * para salvar com segurança sua chave do Gemini e o PIN da loja.
+ */
+function ativarComMinhaConfiguracao() {
+  const SUA_CHAVE_GEMINI = ""; // Cole sua chave do Google AI Studio (https://aistudio.google.com/apikey)
+  const SEU_PIN_LOJA = "1234"; // Defina um PIN de 4 a 6 dígitos para o celular
+  return configurarModuloFoto(SUA_CHAVE_GEMINI, SEU_PIN_LOJA);
+}
+
+function configurarModuloFoto(geminiApiKey, storePin) {
+  const props = PropertiesService.getScriptProperties();
+  if (geminiApiKey && String(geminiApiKey).trim()) {
+    props.setProperty(PROP_GEMINI_KEY, String(geminiApiKey).trim());
+  }
+  if (storePin !== undefined && storePin !== null && String(storePin).trim() !== "") {
+    props.setProperty(PROP_STORE_PIN, String(storePin).trim());
+  }
+  const ss = _getOrCreateSpreadsheet();
+  const folder = _getOrCreatePhotosFolder();
+  const info = {
+    ok: true,
+    sheet_url: ss.getUrl(),
+    photos_folder_url: folder.getUrl(),
+    gemini_configured: Boolean(props.getProperty(PROP_GEMINI_KEY)),
+    pin_configured: Boolean(props.getProperty(PROP_STORE_PIN))
+  };
+  Logger.log(JSON.stringify(info));
+  return info;
+}
 
 function _getOrCreateSpreadsheet() {
   const props = PropertiesService.getScriptProperties();
@@ -30,6 +83,23 @@ function _getOrCreateSpreadsheet() {
   return ss;
 }
 
+function _getOrCreatePhotosFolder() {
+  const props = PropertiesService.getScriptProperties();
+  let folderId = props.getProperty(PROP_PHOTOS_FOLDER);
+  if (folderId) {
+    try {
+      return DriveApp.getFolderById(folderId);
+    } catch (err) {
+      folderId = null;
+    }
+  }
+  const nome = "Fotos_Produtos_ItaArte3D";
+  const found = DriveApp.getFoldersByName(nome);
+  const folder = found.hasNext() ? found.next() : DriveApp.createFolder(nome);
+  props.setProperty(PROP_PHOTOS_FOLDER, folder.getId());
+  return folder;
+}
+
 function _garantirAbas(ss) {
   const esquemas = {
     Ideias_Impressao: [
@@ -40,7 +110,8 @@ function _garantirAbas(ss) {
       "criado_em", "processado_em"
     ],
     Produtos: [
-      "id", "sku", "nome", "nicho", "custo_brl", "preco_brl", "estoque", "estoque_min", "atualizado_em"
+      "id", "sku", "nome", "nicho", "custo_brl", "preco_brl", "estoque", "estoque_min", "atualizado_em",
+      "descricao", "subcategoria", "fornecedor_id", "fornecedor_nome", "foto_url", "item_type", "dimensoes_cm"
     ],
     Vendas: [
       "id", "data", "cliente", "canal", "pagamento", "total_brl", "itens_resumo"
@@ -71,14 +142,22 @@ function _garantirAbas(ss) {
   };
 
   Object.keys(esquemas).forEach(function(nomeAba) {
+    const esperado = esquemas[nomeAba];
     let sh = ss.getSheetByName(nomeAba);
     if (!sh) {
       sh = ss.insertSheet(nomeAba);
     }
     if (sh.getLastRow() === 0) {
-      sh.appendRow(esquemas[nomeAba]);
-      sh.getRange(1, 1, 1, esquemas[nomeAba].length).setFontWeight("bold");
+      sh.appendRow(esperado);
+      sh.getRange(1, 1, 1, esperado.length).setFontWeight("bold");
       sh.setFrozenRows(1);
+    } else {
+      const lastCol = Math.max(1, sh.getLastColumn());
+      const atual = sh.getRange(1, 1, 1, lastCol).getValues()[0];
+      const faltantes = esperado.filter(function(col) { return atual.indexOf(col) === -1; });
+      if (faltantes.length > 0) {
+        sh.getRange(1, lastCol + 1, 1, faltantes.length).setValues([faltantes]).setFontWeight("bold");
+      }
     }
   });
 
@@ -131,9 +210,190 @@ function _jsonResponse(obj) {
     .setMimeType(ContentService.MimeType.JSON);
 }
 
+function _checkPin(pin) {
+  const saved = String(PropertiesService.getScriptProperties().getProperty(PROP_STORE_PIN) || "").trim();
+  if (!saved) {
+    return { ok: true, pin_required: false, pin_not_configured: true };
+  }
+  const provided = String(pin || "").trim();
+  if (provided === saved) {
+    return { ok: true, pin_required: true, pin_ok: true };
+  }
+  return { ok: false, pin_required: true, pin_ok: false, error: "PIN da loja incorreto ou não informado." };
+}
+
+function _stripAccentsServer(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "");
+}
+
+function _gerarIniciaisSkuServer(nome) {
+  const stopwords = {
+    de: 1, da: 1, "do": 1, das: 1, dos: 1, e: 1, em: 1, na: 1, no: 1, nas: 1, nos: 1,
+    com: 1, sem: 1, para: 1, pra: 1, por: 1, a: 1, o: 1, as: 1, os: 1,
+    um: 1, uma: 1, uns: 1, umas: 1, c: 1, p: 1, n: 1
+  };
+  const clean = _stripAccentsServer(nome).toUpperCase().replace(/[^A-Z0-9\s]/g, " ").trim();
+  if (!clean) return "PR";
+  const rawWords = clean.split(/\s+/).filter(Boolean);
+  const relevant = [];
+  for (let i = 0; i < rawWords.length; i++) {
+    const w = rawWords[i];
+    if (stopwords[w.toLowerCase()]) continue;
+    const lettersOnly = w.replace(/[^A-Z]/g, "");
+    if (!lettersOnly) continue;
+    if (/^\d+[A-Z]{1,2}$/.test(w) && relevant.length >= 1) continue;
+    relevant.push(lettersOnly);
+  }
+  if (relevant.length >= 2) return relevant[0].charAt(0) + relevant[1].charAt(0);
+  if (relevant.length === 1) {
+    return relevant[0].length >= 2 ? relevant[0].slice(0, 2) : (relevant[0].charAt(0) + "X");
+  }
+  return "PR";
+}
+
+function _listExistingSkus(sh) {
+  const list = _sheetToObjects(sh);
+  return list.map(function(p) { return String(p.sku || "").trim().toUpperCase(); }).filter(Boolean);
+}
+
+function _gerarProximoSkuServer(sh, nome) {
+  const prefix = _gerarIniciaisSkuServer(nome);
+  const existing = _listExistingSkus(sh);
+  const rx = new RegExp("^" + prefix + "(\\d+)$", "i");
+  let maxNum = 0;
+  for (let i = 0; i < existing.length; i++) {
+    const m = existing[i].match(rx);
+    if (m) {
+      const n = Number(m[1]);
+      if (!isNaN(n) && n > maxNum) maxNum = n;
+    }
+  }
+  const next = maxNum + 1;
+  const suffix = next < 100 ? ("0" + next).slice(-2) : String(next);
+  return prefix + suffix;
+}
+
+function _nextNumericId(sh) {
+  const rows = _sheetToObjects(sh);
+  let maxId = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const n = Number(rows[i].id || 0);
+    if (!isNaN(n) && n > maxId) maxId = n;
+  }
+  return maxId + 1;
+}
+
+function _savePhotoToDrive(base64Data, mimeType, fileName) {
+  const folder = _getOrCreatePhotosFolder();
+  const cleanB64 = String(base64Data || "").replace(/^data:[^;]+;base64,/, "");
+  const bytes = Utilities.base64Decode(cleanB64);
+  const ext = (mimeType || "").indexOf("png") >= 0 ? "png" : "jpg";
+  const safeName = String(fileName || ("produto_" + Date.now())).replace(/[^a-zA-Z0-9_-]/g, "_") + "." + ext;
+  const blob = Utilities.newBlob(bytes, mimeType || "image/jpeg", safeName);
+  const file = folder.createFile(blob);
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  const fid = file.getId();
+  return {
+    fileId: fid,
+    viewUrl: "https://lh3.googleusercontent.com/d/" + fid + "=w800"
+  };
+}
+
+function _analyzeWithGemini(base64Data, mimeType, categories) {
+  const apiKey = String(PropertiesService.getScriptProperties().getProperty(PROP_GEMINI_KEY) || "").trim();
+  if (!apiKey) {
+    throw new Error("Chave GEMINI_API_KEY ainda não configurada no Apps Script. Execute configurarModuloFoto().");
+  }
+  const cleanB64 = String(base64Data || "").replace(/^data:[^;]+;base64,/, "");
+  const cats = Array.isArray(categories) && categories.length ? categories : DEFAULT_CATEGORIES;
+
+  const promptText =
+    "Você é um assistente de cadastro de produtos de uma loja brasileira de presentes, variedades, eletrônicos, perfumaria, óculos, brinquedos e impressão 3D (Ita Arte 3D, em Itamarandiba-MG).\n" +
+    "Analise a foto do produto e devolva APENAS um JSON válido com:\n" +
+    "- nome: nome curto, comercial e claro em Português com 2 a 5 palavras (ex: 'Copo Térmico Inox 1200ml', 'Fone Bluetooth TWS M90', 'Óculos de Sol Polarizado', 'Perfume Feminino Floral').\n" +
+    "- descricao: descrição comercial curta em Português (1 a 2 frases) destacando características visíveis e utilidade/presente.\n" +
+    "- categoria: escolha EXATAMENTE UMA opção desta lista oficial: " + JSON.stringify(cats) + ".\n" +
+    "- subcategoria: subcategoria curta em Português (ex: 'Copos & Garrafas', 'Fones Sem Fio', 'Articulados 3D', 'Presentes Femininos').\n" +
+    "- item_type: '3d' se parecer uma peça de impressão 3D (filamento em camadas) ou 'revenda' se for produto industrializado/loja.\n" +
+    "- tags: array com 3 palavras-chave curtas.";
+
+  const payload = {
+    contents: [
+      {
+        parts: [
+          { text: promptText },
+          { inline_data: { mime_type: mimeType || "image/jpeg", data: cleanB64 } }
+        ]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: "application/json"
+    }
+  };
+
+  const models = ["gemini-2.5-flash", "gemini-2.0-flash"];
+  let lastErr = "Falha desconhecida ao consultar Gemini.";
+
+  for (let i = 0; i < models.length; i++) {
+    const model = models[i];
+    const url = "https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + encodeURIComponent(apiKey);
+    const res = UrlFetchApp.fetch(url, {
+      method: "post",
+      contentType: "application/json",
+      payload: JSON.stringify(payload),
+      muteHttpExceptions: true
+    });
+    const code = res.getResponseCode();
+    const rawText = res.getContentText();
+    if (code >= 200 && code < 300) {
+      const parsed = JSON.parse(rawText);
+      const txt = parsed && parsed.candidates && parsed.candidates[0] && parsed.candidates[0].content &&
+        parsed.candidates[0].content.parts && parsed.candidates[0].content.parts[0] &&
+        parsed.candidates[0].content.parts[0].text;
+      if (!txt) {
+        lastErr = "Gemini retornou resposta vazia.";
+        continue;
+      }
+      const cleanJson = String(txt).replace(/```json/gi, "").replace(/```/g, "").trim();
+      return JSON.parse(cleanJson);
+    }
+    lastErr = "Gemini (" + model + ") HTTP " + code + ": " + rawText.slice(0, 260);
+  }
+  throw new Error(lastErr);
+}
+
 function doGet(e) {
   const ss = _getOrCreateSpreadsheet();
   const action = (e && e.parameter && e.parameter.action) || "dashboard";
+  const pin = (e && e.parameter && e.parameter.pin) || "";
+
+  if (action === "get_quick_init") {
+    const pinCheck = _checkPin(pin);
+    const geminiConfigured = Boolean(PropertiesService.getScriptProperties().getProperty(PROP_GEMINI_KEY));
+    if (!pinCheck.ok) {
+      return _jsonResponse({
+        ok: true,
+        pin_required: true,
+        pin_ok: false,
+        gemini_configured: geminiConfigured,
+        produtos: [],
+        suppliers: []
+      });
+    }
+    return _jsonResponse({
+      ok: true,
+      pin_required: pinCheck.pin_required,
+      pin_ok: true,
+      pin_not_configured: Boolean(pinCheck.pin_not_configured),
+      gemini_configured: geminiConfigured,
+      sheet_url: ss.getUrl(),
+      produtos: _sheetToObjects(ss.getSheetByName("Produtos")),
+      suppliers: _sheetToObjects(ss.getSheetByName("Fornecedores"))
+    });
+  }
 
   if (action === "list_ideias") {
     return _jsonResponse({ ok: true, sheet_url: ss.getUrl(), ideias: _sheetToObjects(ss.getSheetByName("Ideias_Impressao")) });
@@ -182,6 +442,134 @@ function doPost(e) {
   }
 
   const action = body.action || "";
+
+  if (action === "verify_pin") {
+    return _jsonResponse(_checkPin(body.pin));
+  }
+
+  if (action === "analyze_photo") {
+    const pinCheck = _checkPin(body.pin);
+    if (!pinCheck.ok) return _jsonResponse(pinCheck);
+    if (!body.image_base64) return _jsonResponse({ ok: false, error: "Nenhuma imagem enviada para análise." });
+    try {
+      const extracted = _analyzeWithGemini(body.image_base64, body.mime_type || "image/jpeg", body.categories);
+      const prodSh = ss.getSheetByName("Produtos");
+      const skuSugerido = _gerarProximoSkuServer(prodSh, extracted.nome || "Produto");
+      return _jsonResponse({
+        ok: true,
+        extracted: extracted,
+        sku_sugerido: skuSugerido
+      });
+    } catch (err) {
+      return _jsonResponse({ ok: false, error: String(err.message || err) });
+    }
+  }
+
+  if (action === "quick_add_supplier") {
+    const pinCheck = _checkPin(body.pin);
+    if (!pinCheck.ok) return _jsonResponse(pinCheck);
+    const name = String(body.name || "").trim();
+    if (!name) return _jsonResponse({ ok: false, error: "Informe o nome do fornecedor." });
+    const sh = ss.getSheetByName("Fornecedores");
+    const existentes = _sheetToObjects(sh);
+    const dup = existentes.find(function(s) {
+      return String(s.name || "").trim().toLowerCase() === name.toLowerCase();
+    });
+    if (dup) {
+      return _jsonResponse({ ok: true, supplier: dup, reused: true });
+    }
+    const nextId = _nextNumericId(sh);
+    const sup = {
+      id: nextId,
+      name: name,
+      type: String(body.type || "Atacado / Loja"),
+      contact: String(body.contact || ""),
+      whatsapp: String(body.whatsapp || ""),
+      site: String(body.site || ""),
+      city_uf: String(body.city_uf || ""),
+      lead_days: Number(body.lead_days || 5),
+      min_order_brl: Number(body.min_order_brl || 0),
+      notes: String(body.notes || "")
+    };
+    sh.appendRow([
+      sup.id, sup.name, sup.type, sup.contact, sup.whatsapp,
+      sup.site, sup.city_uf, sup.lead_days, sup.min_order_brl, sup.notes
+    ]);
+    return _jsonResponse({ ok: true, supplier: sup });
+  }
+
+  if (action === "quick_add_produto") {
+    const pinCheck = _checkPin(body.pin);
+    if (!pinCheck.ok) return _jsonResponse(pinCheck);
+
+    const nome = String(body.nome || "").trim();
+    if (!nome) return _jsonResponse({ ok: false, error: "Nome do produto é obrigatório." });
+
+    const sh = ss.getSheetByName("Produtos");
+    const existingSkus = _listExistingSkus(sh);
+    let sku = String(body.sku || "").trim().toUpperCase();
+    if (!sku) {
+      sku = _gerarProximoSkuServer(sh, nome);
+    } else if (existingSkus.indexOf(sku) !== -1) {
+      if (body.auto_increment_on_conflict) {
+        sku = _gerarProximoSkuServer(sh, nome);
+      } else {
+        return _jsonResponse({ ok: false, error: "O SKU '" + sku + "' já existe na planilha." });
+      }
+    }
+
+    let fotoUrl = String(body.foto_url || "").trim();
+    if (body.image_base64) {
+      try {
+        const up = _savePhotoToDrive(body.image_base64, body.mime_type || "image/jpeg", sku + "_" + nome);
+        fotoUrl = up.viewUrl;
+      } catch (err) {
+        return _jsonResponse({ ok: false, error: "Falha ao salvar foto no Google Drive: " + err });
+      }
+    }
+
+    const nextId = _nextNumericId(sh);
+    const agora = new Date().toISOString();
+    const produto = {
+      id: nextId,
+      sku: sku,
+      nome: nome,
+      nicho: String(body.categoria || "Presentes Personalizados & Kits"),
+      custo_brl: Number(body.custo_brl || 0),
+      preco_brl: Number(body.preco_brl || 0),
+      estoque: Number(body.estoque != null ? body.estoque : 1),
+      estoque_min: Number(body.estoque_min != null ? body.estoque_min : 1),
+      atualizado_em: agora,
+      descricao: String(body.descricao || ""),
+      subcategoria: String(body.subcategoria || ""),
+      fornecedor_id: body.fornecedor_id || "",
+      fornecedor_nome: String(body.fornecedor_nome || ""),
+      foto_url: fotoUrl,
+      item_type: String(body.item_type || "revenda"),
+      dimensoes_cm: String(body.dimensoes_cm || "")
+    };
+
+    sh.appendRow([
+      produto.id,
+      produto.sku,
+      produto.nome,
+      produto.nicho,
+      produto.custo_brl,
+      produto.preco_brl,
+      produto.estoque,
+      produto.estoque_min,
+      produto.atualizado_em,
+      produto.descricao,
+      produto.subcategoria,
+      produto.fornecedor_id,
+      produto.fornecedor_nome,
+      produto.foto_url,
+      produto.item_type,
+      produto.dimensoes_cm
+    ]);
+
+    return _jsonResponse({ ok: true, produto: produto, image_url: fotoUrl });
+  }
 
   if (action === "add_ideia") {
     const termo = String(body.termo_ideia || "").trim();
@@ -251,7 +639,24 @@ function doPost(e) {
     }
     if (Array.isArray(body.catalog)) {
       resumo.catalog = _replaceSheetRows(ss, "Produtos", body.catalog, function(p) {
-        return [p.id || "", p.code || "", p.name || "", p.category || "", Number(p.unit_cost_brl || 0), Number(p.sale_price_brl || 0), Number(p.stock_qty || 0), Number(p.min_stock_alert || 1), p.updated_at || ""];
+        return [
+          p.id || "",
+          p.code || "",
+          p.name || "",
+          p.category || "",
+          Number(p.unit_cost_brl || 0),
+          Number(p.sale_price_brl || 0),
+          Number(p.stock_qty || 0),
+          Number(p.min_stock_alert || 1),
+          p.updated_at || "",
+          p.description || p.notes || "",
+          p.subcategory || "",
+          p.supplier_id || "",
+          p.supplier_name || "",
+          p.image_url || "",
+          p.item_type || "3d",
+          p.dimensions_cm || ""
+        ];
       });
     }
     return _jsonResponse({ ok: true, sheet_url: ss.getUrl(), synced: resumo });
@@ -259,24 +664,31 @@ function doPost(e) {
 
   if (action === "add_produto") {
     const sh = ss.getSheetByName("Produtos");
-    const nextId = Math.max(1, sh.getLastRow());
+    const nextId = _nextNumericId(sh);
     sh.appendRow([
       nextId,
-      String(body.sku || ("SKU-" + nextId)),
+      String(body.sku || _gerarProximoSkuServer(sh, body.nome || "Produto")),
       String(body.nome || ""),
       String(body.nicho || "Geral"),
       Number(body.custo_brl || 0),
       Number(body.preco_brl || 0),
       Number(body.estoque || 0),
       Number(body.estoque_min || 2),
-      new Date().toISOString()
+      new Date().toISOString(),
+      String(body.descricao || ""),
+      String(body.subcategoria || ""),
+      body.fornecedor_id || "",
+      String(body.fornecedor_nome || ""),
+      String(body.foto_url || ""),
+      String(body.item_type || "revenda"),
+      String(body.dimensoes_cm || "")
     ]);
     return _jsonResponse({ ok: true, id: nextId });
   }
 
   if (action === "add_venda") {
     const sh = ss.getSheetByName("Vendas");
-    const nextId = Math.max(1, sh.getLastRow());
+    const nextId = _nextNumericId(sh);
     sh.appendRow([
       nextId,
       new Date().toISOString(),

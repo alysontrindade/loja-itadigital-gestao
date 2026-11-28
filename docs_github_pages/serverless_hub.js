@@ -3,6 +3,8 @@
  * Carrega os dados iniciais de ./seed_hub.json e persiste alterações no IndexedDB local.
  */
 
+import { DEFAULT_SUPPLIERS } from "./sku_utils.js?v=2.2.0";
+
 const IDB_NAME = "ItaArte3DHubDB";
 const IDB_STORE = "kv";
 const IDB_KEY = "hub_state_v2";
@@ -62,6 +64,19 @@ async function idbSet(key, val) {
   }
 }
 
+function mergeDefaultSuppliers(list) {
+  const out = Array.isArray(list) ? [...list] : [];
+  const seen = new Set(out.map((s) => String(s.name || "").trim().toLowerCase()).filter(Boolean));
+  for (const d of DEFAULT_SUPPLIERS) {
+    const key = String(d.name || "").trim().toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      out.push({ ...d, id: nextId(out) });
+    }
+  }
+  return out;
+}
+
 async function loadState() {
   if (memState) return memState;
   if (!initPromise) {
@@ -76,7 +91,7 @@ async function loadState() {
         savedV2.nichos.length > 0
       ) {
         savedV2.customers = savedV2.customers || [];
-        savedV2.suppliers = savedV2.suppliers || [];
+        savedV2.suppliers = mergeDefaultSuppliers(savedV2.suppliers || []);
         savedV2.purchases = savedV2.purchases || [];
         savedV2.kits = savedV2.kits || [];
         savedV2.quotes = savedV2.quotes || [];
@@ -106,7 +121,7 @@ async function loadState() {
         media: base.media || [],
         nichos: base.nichos || seed.nichos || [],
         customers: base.customers || seed.customers || [],
-        suppliers: base.suppliers || seed.suppliers || [],
+        suppliers: mergeDefaultSuppliers(base.suppliers || seed.suppliers || []),
         purchases: base.purchases || seed.purchases || [],
         kits: base.kits || seed.kits || [],
         quotes: base.quotes || seed.quotes || [],
@@ -279,13 +294,20 @@ function computeCatalogPrices(data) {
   const energy = Number(data.energy_and_wear_brl || 0);
   const extras = Number(data.extras_cost_brl || 0);
   const filamentCost = (grams / 1000) * costPerKg;
-  const unitCost = Math.round((filamentCost + energy + extras) * 100) / 100;
+  const computed3dCost = Math.round((filamentCost + energy + extras) * 100) / 100;
   const mode = data.pricing_mode || "rate_per_gram";
+  const isManualOrRevenda =
+    mode === "manual" ||
+    data.item_type === "revenda" ||
+    (Number(data.unit_cost_brl || 0) > 0 && grams === 0);
+  const unitCost = isManualOrRevenda && data.unit_cost_brl != null
+    ? Math.round(Number(data.unit_cost_brl || 0) * 100) / 100
+    : computed3dCost;
   const rate = Number(data.rate_per_gram_brl || 0.4);
   const margin = Number(data.margin_percent || 150);
 
   let salePrice = Number(data.sale_price_brl || 0);
-  if (mode === "rate_per_gram") {
+  if (mode === "rate_per_gram" && !isManualOrRevenda) {
     salePrice = Math.round((grams * rate + extras) * 100) / 100;
   } else if (mode === "cost_markup") {
     salePrice = Math.round(unitCost * (1 + margin / 100) * 100) / 100;
@@ -485,8 +507,56 @@ export async function mergeRemoteErpData(remote) {
   if (Array.isArray(remote.customers) && remote.customers.length) st.customers = remote.customers;
   if (Array.isArray(remote.quotes) && remote.quotes.length) st.quotes = remote.quotes;
   if (Array.isArray(remote.sales) && remote.sales.length) st.sales = remote.sales;
-  if (Array.isArray(remote.suppliers) && remote.suppliers.length) st.suppliers = remote.suppliers;
+  if (Array.isArray(remote.suppliers) && remote.suppliers.length) {
+    st.suppliers = mergeDefaultSuppliers(remote.suppliers);
+  }
   if (Array.isArray(remote.jobs) && remote.jobs.length) st.jobs = remote.jobs;
+  if (Array.isArray(remote.produtos) && remote.produtos.length) {
+    for (const p of remote.produtos) {
+      const sku = String(p.sku || "").trim();
+      const nome = String(p.nome || "").trim();
+      if (!nome) continue;
+      const idx = st.catalog.findIndex(
+        (c) => (sku && String(c.code || "").trim().toUpperCase() === sku.toUpperCase()) ||
+          (p.id && Number(c.id) === Number(p.id))
+      );
+      const cost = Number(p.custo_brl || 0);
+      const price = Number(p.preco_brl || 0);
+      const itemType = String(p.item_type || "revenda");
+      const mapped = {
+        id: idx >= 0 ? st.catalog[idx].id : nextId(st.catalog),
+        code: sku || `#${nextId(st.catalog)}`,
+        name: nome,
+        category: String(p.nicho || "Presentes Personalizados & Kits"),
+        subcategory: String(p.subcategoria || ""),
+        classifications: [{ category: String(p.nicho || "Presentes Personalizados & Kits"), subcategory: String(p.subcategoria || "") }],
+        categories: [String(p.nicho || "Presentes Personalizados & Kits")],
+        subcategories: p.subcategoria ? [String(p.subcategoria)] : [],
+        description: String(p.descricao || ""),
+        notes: String(p.descricao || ""),
+        supplier_id: p.fornecedor_id ? Number(p.fornecedor_id) : null,
+        supplier_name: String(p.fornecedor_nome || ""),
+        image_url: String(p.foto_url || ""),
+        dimensions_cm: String(p.dimensoes_cm || ""),
+        item_type: itemType,
+        pricing_mode: "manual",
+        filament_grams: idx >= 0 ? Number(st.catalog[idx].filament_grams || 0) : 0,
+        unit_cost_brl: cost,
+        sale_price_brl: price,
+        estimated_profit_brl: Math.round((price - cost) * 100) / 100,
+        stock_qty: Number(p.estoque ?? 1),
+        min_stock_alert: Number(p.estoque_min ?? 1),
+        active: true,
+        updated_at: String(p.atualizado_em || nowIso()),
+      };
+      if (idx >= 0) {
+        st.catalog[idx] = { ...st.catalog[idx], ...mapped };
+      } else {
+        mapped.created_at = mapped.updated_at;
+        st.catalog.unshift(mapped);
+      }
+    }
+  }
   await persistState(st);
   return buildSummary(st);
 }
@@ -1210,7 +1280,11 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         stock_qty: Number(body.stock_qty || 0),
         min_stock_alert: Number(body.min_stock_alert ?? 1),
         active: body.active !== false,
-        notes: body.notes || "",
+        description: String(body.description || body.notes || ""),
+        supplier_id: body.supplier_id || null,
+        supplier_name: String(body.supplier_name || ""),
+        item_type: String(body.item_type || "3d"),
+        notes: body.notes || body.description || "",
         created_at: ts,
         updated_at: ts,
       };

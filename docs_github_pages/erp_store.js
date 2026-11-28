@@ -3,8 +3,8 @@ import {
   getFullErpState,
   importFullHubBackupJson,
   mergeRemoteErpData,
-} from "./serverless_hub.js?v=2.1.0";
-import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.1.0";
+} from "./serverless_hub.js?v=2.2.0";
+import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.2.0";
 
 function cleanPhone(raw) {
   let digits = String(raw || "").replace(/\D+/g, "");
@@ -1049,10 +1049,12 @@ export function createErpController({ refreshSummary, switchTab }) {
       }
       try {
         const full = await getFullErpState();
+        const pin = localStorage.getItem("loja_itadigital_store_pin") || "";
         const res = await fetch(apiUrl, {
           method: "POST",
           body: JSON.stringify({
             action: "sync_erp_bundle",
+            pin,
             customers: full.customers,
             quotes: full.quotes,
             sales: full.sales,
@@ -1077,12 +1079,13 @@ export function createErpController({ refreshSummary, switchTab }) {
       }
       try {
         const sep = apiUrl.includes("?") ? "&" : "?";
-        const res = await fetch(apiUrl + sep + "action=get_erp_bundle");
+        const pin = localStorage.getItem("loja_itadigital_store_pin") || "";
+        const res = await fetch(apiUrl + sep + "action=get_erp_bundle&pin=" + encodeURIComponent(pin));
         const data = await res.json();
         if (!data.ok) throw new Error(data.error || "Erro ao baixar dados");
         await mergeRemoteErpData(data);
         showToast("Dados baixados da Planilha Google para este dispositivo!");
-        await Promise.all([refreshSummary(), renderDashboardTab()]);
+        await Promise.all([refreshSummary(), renderDashboardTab(), renderCatalogExtras()]);
       } catch (err) {
         showToast("Falha ao puxar da Planilha: " + err.message);
       }
