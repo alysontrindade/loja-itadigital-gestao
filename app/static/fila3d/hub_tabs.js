@@ -364,6 +364,26 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
       filterMat.value = curFilter;
     }
 
+    const jobMatList = document.getElementById("job-material-list");
+    if (jobMatList) {
+      const matSuggestions = Array.from(
+        new Set([...(meta?.filaments || []), ...hubState.spools.map((s) => s.material).filter(Boolean)])
+      );
+      jobMatList.innerHTML = matSuggestions.map((m) => `<option value="${escapeHtml(m)}"></option>`).join("");
+    }
+
+    const jobColList = document.getElementById("job-color-list");
+    if (jobColList) {
+      const colSuggestions = Array.from(
+        new Set([
+          ...hubState.spools.map((s) => s.color_name).filter(Boolean),
+          ...(meta?.colors || []).filter((c) => c.type !== "multicolor").map((c) => c.name),
+          "Multicolor / AMS",
+        ])
+      );
+      jobColList.innerHTML = colSuggestions.map((c) => `<option value="${escapeHtml(c)}"></option>`).join("");
+    }
+
     const catSel = document.getElementById("sale-catalog");
     const mediaCatSel = document.getElementById("media-up-catalog");
     if (hubState.catalog.length) {
@@ -392,6 +412,50 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     return "badge-muted";
   }
 
+  function guessHexForColorName(name) {
+    const txt = String(name || "").trim().toLowerCase();
+    if (!txt) return "";
+    const spoolMatch = hubState.spools.find((s) => String(s.color_name || "").trim().toLowerCase() === txt);
+    if (spoolMatch?.color_hex) return spoolMatch.color_hex;
+    const metaMatch = (meta?.colors || []).find(
+      (c) => c.hex && c.hex !== "multicolor" && String(c.name || "").toLowerCase() === txt
+    );
+    if (metaMatch?.hex) return metaMatch.hex;
+    const map = [
+      ["ciano", "#00ceed"],
+      ["azul", "#2563eb"],
+      ["vermelh", "#dc2626"],
+      ["preto", "#171717"],
+      ["branc", "#f5f5f4"],
+      ["laranja", "#ea580c"],
+      ["amarel", "#eab308"],
+      ["dourad", "#d4af37"],
+      ["verd", "#16a34a"],
+      ["rox", "#7e22ce"],
+      ["lil", "#a855f7"],
+      ["ros", "#db2777"],
+      ["cinza", "#6b7280"],
+      ["grafite", "#4b5563"],
+      ["prata", "#9ca3af"],
+      ["marrom", "#854d0e"],
+      ["bege", "#d6c5a9"],
+      ["transp", "#bae6fd"],
+    ];
+    for (const [k, hex] of map) {
+      if (txt.includes(k)) return hex;
+    }
+    return "";
+  }
+
+  function renderJobFilamentPill(j) {
+    const mat = String(j.material_choice || "").trim();
+    const col = String(j.color_choice || "").trim();
+    const label = [mat, col].filter(Boolean).join(" • ") || String(j.spool_label || "").trim();
+    if (!label) return "";
+    const dotHex = String(j.color_hex || guessHexForColorName(col) || "#94a3b8").trim();
+    return `<span class="filament-pill"><span class="filament-dot" style="background:${escapeHtml(dotHex)};"></span>${escapeHtml(label)}</span>`;
+  }
+
   // ---- TAB 2: FILA DE IMPRESSÃO ---- //
 
   function renderQueueCardHtml(j) {
@@ -408,6 +472,8 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
       : j.layer_height_mm
         ? `<span class="slicing-pill">${Number(j.layer_height_mm).toFixed(2)} mm</span>`
         : "";
+    const filamentPillHtml = renderJobFilamentPill(j);
+    const filamentText = [j.material_choice, j.color_choice].filter(Boolean).join(" • ");
     const filamentWarn = !j.filament_ok && j.spool_remaining_grams != null
       ? `<span style="color:#f87171; font-weight:600;">⚠ Saldo carretel (${formatGrams(j.spool_remaining_grams)})</span>`
       : "";
@@ -433,12 +499,13 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
             <span class="badge ${prioBadge}">${escapeHtml(j.priority)}</span>
             ${rubricHtml}
             ${slicingHtml}
+            ${filamentPillHtml}
             <span class="badge badge-purple">${escapeHtml(j.target_type)}</span>
             <h3 class="queue-title">${escapeHtml(j.title)} <span class="tnum" style="color:var(--muted);">(${j.quantity}x)</span></h3>
           </div>
           <div class="queue-meta tnum">
             <span>Impressora: <strong>${escapeHtml(j.printer_name || "A definir")}</strong></span>
-            <span>Filamento: <strong>${formatGrams(j.estimated_grams)}</strong>${j.spool_label ? ` • ${escapeHtml(j.spool_label)}` : ""}</span>
+            <span>Filamento: <strong>${formatGrams(j.estimated_grams)}</strong>${filamentText ? ` • <strong>${escapeHtml(filamentText)}</strong>` : ""}${j.spool_label ? ` (${escapeHtml(j.spool_label)})` : ""}</span>
             ${filamentWarn}
             <span>Tempo est.: <strong>${timeStr}</strong></span>
             ${j.customer_name ? `<span>Cliente: <strong>${escapeHtml(j.customer_name)}</strong></span>` : ""}
@@ -1203,6 +1270,8 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     if (!banner) return;
     const printerId = document.getElementById("job-printer").value;
     const spoolId = document.getElementById("job-spool").value;
+    const matChoice = document.getElementById("job-material")?.value.trim() || "";
+    const colChoice = document.getElementById("job-color")?.value.trim() || "";
     const slicingId = document.getElementById("job-slicing-profile").value;
     const estGrams = Number(document.getElementById("job-grams").value || 0);
 
@@ -1220,14 +1289,19 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
       checks.push("⚠ Impressora: não selecionada");
     }
 
-    if (!spool) {
-      allOk = false;
-      checks.push("⚠ Filamento: selecione um carretel para verificar saldo");
-    } else if (spool.remaining_grams < estGrams) {
-      allOk = false;
-      checks.push(`⚠ Filamento insuficiente: ${escapeHtml(spool.color_name)} tem <strong>${formatGrams(spool.remaining_grams)}</strong> (pede ${formatGrams(estGrams)})`);
+    const filamentSummary = [matChoice || spool?.material, colChoice || spool?.color_name].filter(Boolean).join(" • ");
+    if (spool) {
+      if (spool.remaining_grams < estGrams) {
+        allOk = false;
+        checks.push(`⚠ Filamento insuficiente: ${escapeHtml(filamentSummary || spool.color_name)} tem <strong>${formatGrams(spool.remaining_grams)}</strong> (pede ${formatGrams(estGrams)})`);
+      } else {
+        checks.push(`✔ Filamento: <strong>${escapeHtml(filamentSummary || `${spool.material} ${spool.color_name}`)}</strong> (${formatGrams(spool.remaining_grams)} livres)`);
+      }
+    } else if (matChoice || colChoice) {
+      checks.push(`✔ Filamento: <strong>${escapeHtml(filamentSummary)}</strong> (carretel não vinculado)`);
     } else {
-      checks.push(`✔ Filamento: <strong>${escapeHtml(spool.material)} ${escapeHtml(spool.color_name)}</strong> (${formatGrams(spool.remaining_grams)} livres)`);
+      allOk = false;
+      checks.push("⚠ Filamento: informe o material/cor ou vincule um carretel");
     }
 
     if (slicing) {
@@ -1439,6 +1513,15 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     }
 
     document.getElementById("job-spool").value = prefill.spool_id ? String(prefill.spool_id) : "";
+    const linkedSpool = prefill.spool_id
+      ? hubState.spools.find((s) => String(s.id) === String(prefill.spool_id))
+      : null;
+    const matVal = prefill.material_choice || linkedSpool?.material || "";
+    const colVal = prefill.color_choice || linkedSpool?.color_name || "";
+    const hexVal = prefill.color_hex || linkedSpool?.color_hex || guessHexForColorName(colVal) || "#2563eb";
+    if (document.getElementById("job-material")) document.getElementById("job-material").value = matVal;
+    if (document.getElementById("job-color")) document.getElementById("job-color").value = colVal;
+    if (document.getElementById("job-color-hex")) document.getElementById("job-color-hex").value = hexVal;
     document.getElementById("job-rubric").value = prefill.rubric_id ? String(prefill.rubric_id) : "";
 
     const slicingSel = document.getElementById("job-slicing-profile");
@@ -1461,9 +1544,29 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     document.getElementById("quick-new-job-btn").addEventListener("click", () => openJobModal());
     document.getElementById("queue-add-btn").addEventListener("click", () => openJobModal());
     document.getElementById("job-cancel-btn").addEventListener("click", () => { document.getElementById("job-backdrop").hidden = true; });
-    ["job-printer", "job-spool", "job-grams"].forEach((id) => {
-      document.getElementById(id).addEventListener("change", updateJobVerifyBanner);
-      document.getElementById(id).addEventListener("input", updateJobVerifyBanner);
+    ["job-printer", "job-grams", "job-material", "job-color-hex"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener("change", updateJobVerifyBanner);
+      el.addEventListener("input", updateJobVerifyBanner);
+    });
+    document.getElementById("job-spool").addEventListener("change", (e) => {
+      const sp = hubState.spools.find((s) => String(s.id) === e.target.value);
+      if (sp) {
+        const matEl = document.getElementById("job-material");
+        const colEl = document.getElementById("job-color");
+        const hexEl = document.getElementById("job-color-hex");
+        if (matEl) matEl.value = sp.material || "";
+        if (colEl) colEl.value = sp.color_name || "";
+        if (hexEl && sp.color_hex) hexEl.value = sp.color_hex;
+      }
+      updateJobVerifyBanner();
+    });
+    document.getElementById("job-color")?.addEventListener("input", (e) => {
+      const guessed = guessHexForColorName(e.target.value);
+      const hexEl = document.getElementById("job-color-hex");
+      if (guessed && hexEl) hexEl.value = guessed;
+      updateJobVerifyBanner();
     });
     document.getElementById("job-slicing-profile").addEventListener("change", (e) => {
       const prof = hubState.slicingProfiles.find((s) => String(s.id) === e.target.value);
@@ -1494,6 +1597,9 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
         catalog_item_id: document.getElementById("job-catalog-id").value ? Number(document.getElementById("job-catalog-id").value) : null,
         printer_id: document.getElementById("job-printer").value ? Number(document.getElementById("job-printer").value) : null,
         spool_id: document.getElementById("job-spool").value ? Number(document.getElementById("job-spool").value) : null,
+        material_choice: document.getElementById("job-material")?.value.trim() || "",
+        color_choice: document.getElementById("job-color")?.value.trim() || "",
+        color_hex: document.getElementById("job-color-hex")?.value || "",
         rubric_id: newRubricName ? null : (rubricIdVal ? Number(rubricIdVal) : null),
         rubric_name: newRubricName || "",
         slicing_profile_id: document.getElementById("job-slicing-profile").value ? Number(document.getElementById("job-slicing-profile").value) : null,

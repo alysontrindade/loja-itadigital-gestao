@@ -255,6 +255,8 @@ def init_hub_db(db_path: Path | str) -> None:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN layer_height_mm REAL")
         if "slicing_notes" not in job_cols:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN slicing_notes TEXT NOT NULL DEFAULT ''")
+        if "color_hex" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN color_hex TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_rubric ON print_jobs(rubric_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_slicing ON print_jobs(slicing_profile_id)")
 
@@ -423,6 +425,12 @@ def _job_row(row: sqlite3.Row) -> dict[str, Any]:
     spool_rem = row["spool_remaining_grams"] if "spool_remaining_grams" in keys else None
     est_g = float(row["estimated_grams"] or 0.0)
     filament_ok = True if spool_rem is None else (float(spool_rem) >= est_g)
+    spool_mat = row["spool_material"] if "spool_material" in keys and row["spool_material"] else ""
+    spool_col = row["spool_color_name"] if "spool_color_name" in keys and row["spool_color_name"] else ""
+    spool_hex = row["spool_color_hex"] if "spool_color_hex" in keys and row["spool_color_hex"] else ""
+    mat_choice = str(row["material_choice"] or "").strip() or spool_mat
+    col_choice = str(row["color_choice"] or "").strip() or spool_col
+    col_hex = str((row["color_hex"] if "color_hex" in keys else "") or "").strip() or spool_hex
     return {
         "id": row["id"],
         "model_id": row["model_id"],
@@ -450,8 +458,9 @@ def _job_row(row: sqlite3.Row) -> dict[str, Any]:
         "actual_grams_used": row["actual_grams_used"],
         "estimated_time_min": row["estimated_time_min"],
         "priority": row["priority"],
-        "color_choice": row["color_choice"],
-        "material_choice": row["material_choice"],
+        "color_choice": col_choice,
+        "material_choice": mat_choice,
+        "color_hex": col_hex,
         "status": row["status"],
         "failure_reason": row["failure_reason"],
         "filament_deducted": bool(row["filament_deducted"]),
@@ -914,6 +923,9 @@ SELECT j.*,
        p.name AS printer_name,
        CASE WHEN sp.id IS NOT NULL THEN (sp.material || ' ' || sp.color_name || CASE WHEN sp.brand != '' THEN ' (' || sp.brand || ')' ELSE '' END) ELSE '' END AS spool_label,
        sp.remaining_grams AS spool_remaining_grams,
+       COALESCE(sp.material, '') AS spool_material,
+       COALESCE(sp.color_name, '') AS spool_color_name,
+       COALESCE(sp.color_hex, '') AS spool_color_hex,
        COALESCE(sc.name, '') AS catalog_name,
        COALESCE(m.title, '') AS model_title,
        COALESCE(r.name, j.rubric_name, '') AS rubric_name_resolved,
@@ -1026,9 +1038,9 @@ def list_jobs(
     if q.strip():
         like = f"%{q.strip()}%"
         clauses.append(
-            "(j.title LIKE ? OR j.customer_name LIKE ? OR COALESCE(r.name, j.rubric_name, '') LIKE ? OR COALESCE(j.slicing_notes, '') LIKE ? OR COALESCE(j.notes, '') LIKE ?)"
+            "(j.title LIKE ? OR j.customer_name LIKE ? OR COALESCE(r.name, j.rubric_name, '') LIKE ? OR COALESCE(j.material_choice, '') LIKE ? OR COALESCE(j.color_choice, '') LIKE ? OR COALESCE(sp.material, '') LIKE ? OR COALESCE(sp.color_name, '') LIKE ? OR COALESCE(j.slicing_notes, '') LIKE ? OR COALESCE(j.notes, '') LIKE ?)"
         )
-        params.extend([like, like, like, like, like])
+        params.extend([like, like, like, like, like, like, like, like, like])
     where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
     order_sql = """
     ORDER BY
@@ -1082,10 +1094,10 @@ def create_job(db_path: Path | str, data: dict[str, Any]) -> dict[str, Any]:
                 model_id, printer_id, spool_id, catalog_item_id, rubric_id, rubric_name,
                 slicing_profile_id, layer_height_mm, slicing_notes,
                 title, target_type, customer_name, quantity, estimated_grams, actual_grams_used,
-                estimated_time_min, priority, color_choice, material_choice,
+                estimated_time_min, priority, color_choice, material_choice, color_hex,
                 status, failure_reason, scheduled_for, started_at, finished_at,
                 notes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data.get("model_id"),
@@ -1107,6 +1119,7 @@ def create_job(db_path: Path | str, data: dict[str, Any]) -> dict[str, Any]:
                 str(data.get("priority") or "Normal"),
                 str(data.get("color_choice") or "").strip(),
                 str(data.get("material_choice") or "").strip(),
+                str(data.get("color_hex") or "").strip(),
                 status,
                 str(data.get("failure_reason") or "").strip(),
                 str(data.get("scheduled_for") or "").strip(),
@@ -1199,7 +1212,7 @@ def update_job(db_path: Path | str, job_id: int, updates: dict[str, Any]) -> dic
                 rubric_id = ?, rubric_name = ?, slicing_profile_id = ?, layer_height_mm = ?, slicing_notes = ?,
                 title = ?, target_type = ?, customer_name = ?, quantity = ?, estimated_grams = ?,
                 actual_grams_used = ?, estimated_time_min = ?, priority = ?,
-                color_choice = ?, material_choice = ?, status = ?, failure_reason = ?,
+                color_choice = ?, material_choice = ?, color_hex = ?, status = ?, failure_reason = ?,
                 filament_deducted = ?, stock_added = ?, scheduled_for = ?,
                 started_at = ?, finished_at = ?, notes = ?, updated_at = ?
             WHERE id = ?
@@ -1221,8 +1234,9 @@ def update_job(db_path: Path | str, job_id: int, updates: dict[str, Any]) -> dic
                 merged.get("actual_grams_used"),
                 merged.get("estimated_time_min"),
                 merged["priority"],
-                merged.get("color_choice") or "",
-                merged.get("material_choice") or "",
+                str(merged.get("color_choice") or "").strip(),
+                str(merged.get("material_choice") or "").strip(),
+                str(merged.get("color_hex") or "").strip(),
                 new_status,
                 merged.get("failure_reason") or "",
                 1 if filament_deducted else 0,

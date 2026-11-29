@@ -1,5 +1,5 @@
-import { createErpController } from "./erp_store.js?v=2.3.0";
-import { createHubController } from "./hub_tabs.js?v=2.3.0";
+import { createErpController } from "./erp_store.js?v=2.4.0";
+import { createHubController } from "./hub_tabs.js?v=2.4.0";
 import {
   apiJson,
   escapeHtml,
@@ -8,7 +8,7 @@ import {
   formatGrams,
   showToast,
   toLocalDatetimeInputValue,
-} from "./utils.js?v=2.3.0";
+} from "./utils.js?v=2.4.0";
 
 const PAGE_LIMIT = 48;
 
@@ -382,6 +382,8 @@ function renderModels(data) {
         title: m.title,
         estimated_grams: m.filament_grams || 50,
         estimated_time_min: m.print_time_min || 60,
+        material_choice: (m.recommended_filaments || [])[0] || "",
+        color_choice: (m.recommended_colors || [])[0] || "",
         target_type: "Estoque",
       });
     });
@@ -446,6 +448,8 @@ function openLightbox(id) {
       title: item.title,
       estimated_grams: item.filament_grams || 50,
       estimated_time_min: item.print_time_min || 60,
+      material_choice: (item.recommended_filaments || [])[0] || "",
+      color_choice: (item.recommended_colors || [])[0] || "",
       target_type: "Estoque",
     });
   };

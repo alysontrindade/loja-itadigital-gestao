@@ -3,8 +3,8 @@ import {
   getFullErpState,
   importFullHubBackupJson,
   mergeRemoteErpData,
-} from "./serverless_hub.js?v=2.3.0";
-import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.3.0";
+} from "./serverless_hub.js?v=2.4.0";
+import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.4.0";
 
 function cleanPhone(raw) {
   let digits = String(raw || "").replace(/\D+/g, "");
@@ -260,11 +260,14 @@ export function createErpController({ refreshSummary, switchTab }) {
                 <div class="queue-main">
                   <div class="queue-top">
                     <span class="badge ${j.status === "Em Impressão" ? "badge-warn" : "badge-info"}">${escapeHtml(j.status)}</span>
+                    ${[j.material_choice, j.color_choice].filter(Boolean).length || j.spool_label
+                      ? `<span class="filament-pill"><span class="filament-dot" style="background:${escapeHtml(j.color_hex || "#94a3b8")};"></span>${escapeHtml([j.material_choice, j.color_choice].filter(Boolean).join(" • ") || j.spool_label)}</span>`
+                      : ""}
                     <strong>${escapeHtml(j.title)} (${j.quantity}x)</strong>
                   </div>
                   <div class="queue-meta tnum">
                     <span>Impressora: <strong>${escapeHtml(j.printer_name || "A definir")}</strong></span>
-                    <span>Filamento: <strong>${formatGrams(j.estimated_grams)}</strong></span>
+                    <span>Filamento: <strong>${formatGrams(j.estimated_grams)}</strong>${[j.material_choice, j.color_choice].filter(Boolean).length ? ` • <strong>${escapeHtml([j.material_choice, j.color_choice].filter(Boolean).join(" • "))}</strong>` : ""}</span>
                     ${j.customer_name ? `<span>Cliente: <strong>${escapeHtml(j.customer_name)}</strong></span>` : ""}
                   </div>
                 </div>

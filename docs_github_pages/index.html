@@ -6,7 +6,7 @@
   <title>Loja ItaDigital &amp; Ita Arte 3D — Hub Completo de Impressão 3D</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./ita-arte-3d.ico" />
-  <link rel="stylesheet" href="./styles.css?v=2.3.0" />
+  <link rel="stylesheet" href="./styles.css?v=2.4.0" />
 </head>
 <body>
   <header class="topbar">
@@ -610,7 +610,7 @@
         </div>
       </div>
       <div class="queue-filters-bar">
-        <input id="queue-filter-q" class="input" type="search" placeholder="Buscar peça, cliente, rubrica ou variável de fatiamento..." style="min-width:220px; flex:2;" />
+        <input id="queue-filter-q" class="input" type="search" placeholder="Buscar peça, cliente, rubrica, filamento ou cor..." style="min-width:220px; flex:2;" />
         <select id="queue-filter-printer" class="select" style="width:auto;">
           <option value="">Todas as impressoras</option>
         </select>
@@ -1139,8 +1139,23 @@
             <select id="job-printer" class="select"></select>
           </div>
           <div class="field">
-            <label for="job-spool">2. Verificar Filamento (Carretel) *</label>
+            <label for="job-spool">2. Carretel do Estoque (opcional — baixa gramas)</label>
             <select id="job-spool" class="select"></select>
+          </div>
+        </div>
+        <div class="row-2">
+          <div class="field">
+            <label for="job-material">Filamento (Material) *</label>
+            <input id="job-material" class="input" type="text" list="job-material-list" placeholder="Ex: PLA, PLA+, PETG, PLA Silk, TPU..." />
+            <datalist id="job-material-list"></datalist>
+          </div>
+          <div class="field">
+            <label for="job-color">Cor do Filamento *</label>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <input id="job-color" class="input" type="text" list="job-color-list" placeholder="Ex: Preto, Azul Royal, Vermelho + Branco..." style="flex:1;" />
+              <input id="job-color-hex" class="input" type="color" value="#2563eb" title="Cor visual da etiqueta" style="width:44px; min-width:44px; height:38px; padding:2px;" />
+            </div>
+            <datalist id="job-color-list"></datalist>
           </div>
         </div>
         <div class="row-2">
@@ -1661,7 +1676,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js?v=2.3.0"></script>
-  <script type="module" src="./sheets_bridge.js?v=2.3.0"></script>
+  <script type="module" src="./app.js?v=2.4.0"></script>
+  <script type="module" src="./sheets_bridge.js?v=2.4.0"></script>
 </body>
 </html>

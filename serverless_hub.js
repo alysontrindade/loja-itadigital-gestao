@@ -3,7 +3,7 @@
  * Carrega os dados iniciais de ./seed_hub.json e persiste alterações no IndexedDB local.
  */
 
-import { DEFAULT_SUPPLIERS } from "./sku_utils.js?v=2.3.0";
+import { DEFAULT_SUPPLIERS } from "./sku_utils.js?v=2.4.0";
 
 function normalizeImageUrls(urlsInput, fallbackSingle = "") {
   const out = [];
@@ -366,6 +366,41 @@ function enrichPrinter(st, p) {
   return { ...p, active_jobs_count: active, queued_jobs_count: queued };
 }
 
+function resolveColorHex(colorName, metaColors = []) {
+  const txt = String(colorName || "").trim().toLowerCase();
+  if (!txt) return "";
+  for (const c of metaColors || []) {
+    if (!c || !c.hex || c.hex === "multicolor") continue;
+    const name = String(c.name || "").toLowerCase();
+    if (name === txt || name.includes(txt) || txt.includes(name)) return c.hex;
+  }
+  const map = [
+    ["ciano", "#00ceed"],
+    ["azul", "#2563eb"],
+    ["vermelh", "#dc2626"],
+    ["preto", "#171717"],
+    ["branc", "#f5f5f4"],
+    ["laranja", "#ea580c"],
+    ["amarel", "#eab308"],
+    ["dourad", "#d4af37"],
+    ["verd", "#16a34a"],
+    ["rox", "#7e22ce"],
+    ["lilas", "#a855f7"],
+    ["lilás", "#a855f7"],
+    ["ros", "#db2777"],
+    ["cinza", "#6b7280"],
+    ["grafite", "#4b5563"],
+    ["prata", "#9ca3af"],
+    ["marrom", "#854d0e"],
+    ["bege", "#d6c5a9"],
+    ["transp", "#bae6fd"],
+  ];
+  for (const [k, hex] of map) {
+    if (txt.includes(k)) return hex;
+  }
+  return "";
+}
+
 function enrichJob(st, j) {
   const printer = st.printers.find((p) => p.id === j.printer_id);
   const rubric = st.rubrics.find((r) => r.id === j.rubric_id);
@@ -373,8 +408,16 @@ function enrichJob(st, j) {
   const spool = st.spools.find((s) => s.id === j.spool_id);
   const spoolRem = spool ? Number(spool.remaining_grams) : null;
   const est = Number(j.estimated_grams || 0);
+  const materialChoice = String(j.material_choice || (spool ? spool.material : "")).trim();
+  const colorChoice = String(j.color_choice || (spool ? spool.color_name : "")).trim();
+  const colorHex = String(
+    j.color_hex || (spool ? spool.color_hex : resolveColorHex(colorChoice, st.meta?.colors))
+  ).trim();
   return {
     ...j,
+    material_choice: materialChoice,
+    color_choice: colorChoice,
+    color_hex: colorHex,
     printer_name: printer ? printer.name : "",
     rubric_name: rubric ? rubric.name : (j.rubric_name || ""),
     rubric_color: rubric ? rubric.color_hex : "#22d3ee",
@@ -958,7 +1001,19 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         if (target && j.target_type !== target) return false;
         if (priority && j.priority !== priority) return false;
         if (q) {
-          const hay = [j.title, j.customer_name, j.rubric_name, j.slicing_profile_name, j.slicing_notes, j.notes].join(" ").toLowerCase();
+          const hay = [
+            j.title,
+            j.customer_name,
+            j.rubric_name,
+            j.material_choice,
+            j.color_choice,
+            j.spool_label,
+            j.slicing_profile_name,
+            j.slicing_notes,
+            j.notes,
+          ]
+            .join(" ")
+            .toLowerCase();
           if (!hay.includes(q)) return false;
         }
         return true;
@@ -1012,6 +1067,9 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         actual_grams_used: body.actual_grams_used != null ? Number(body.actual_grams_used) : null,
         estimated_time_min: body.estimated_time_min != null ? Number(body.estimated_time_min) : 60,
         priority: body.priority || "Normal",
+        material_choice: String(body.material_choice || "").trim(),
+        color_choice: String(body.color_choice || "").trim(),
+        color_hex: String(body.color_hex || "").trim(),
         status: body.status || "Pendente",
         failure_reason: "",
         notes: body.notes || "",
@@ -1048,7 +1106,19 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         }
         rubricId = rb.id;
       }
-      const next = { ...prev, ...body, rubric_id: rubricId, id, updated_at: nowIso() };
+      const next = {
+        ...prev,
+        ...body,
+        material_choice:
+          body.material_choice !== undefined ? String(body.material_choice || "").trim() : (prev.material_choice || ""),
+        color_choice:
+          body.color_choice !== undefined ? String(body.color_choice || "").trim() : (prev.color_choice || ""),
+        color_hex:
+          body.color_hex !== undefined ? String(body.color_hex || "").trim() : (prev.color_hex || ""),
+        rubric_id: rubricId,
+        id,
+        updated_at: nowIso(),
+      };
       const becameDone = prev.status !== "Concluída" && next.status === "Concluída";
       const becameFail = prev.status !== "Falhou" && next.status === "Falhou";
       if ((becameDone || becameFail) && next.spool_id) {
@@ -1439,11 +1509,15 @@ export async function handleServerlessApi(rawUrl, options = {}) {
       let queuedJob = null;
       if (body.auto_queue_missing !== false && missing > 0) {
         const ts = nowIso();
+        const linkedSpool = body.spool_id ? st.spools.find((s) => Number(s.id) === Number(body.spool_id)) : null;
         queuedJob = {
           id: nextId(st.jobs),
           model_id: body.model_id || catItem?.model_id || null,
           printer_id: body.printer_id ? Number(body.printer_id) : null,
           spool_id: body.spool_id ? Number(body.spool_id) : null,
+          material_choice: String(body.material_choice || linkedSpool?.material || "").trim(),
+          color_choice: String(body.color_choice || linkedSpool?.color_name || "").trim(),
+          color_hex: String(body.color_hex || linkedSpool?.color_hex || "").trim(),
           catalog_item_id: catItem?.id || null,
           rubric_id: st.rubrics[0]?.id || null,
           rubric_name: st.rubrics[0]?.name || "Encomendas Gerais",
@@ -1749,11 +1823,15 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     quote.status = "Aprovada";
     quote.updated_at = ts;
 
+    const quoteSpool = quote.spool_id ? st.spools.find((s) => Number(s.id) === Number(quote.spool_id)) : null;
     const job = {
       id: nextId(st.jobs),
       model_id: quote.model_id || null,
       printer_id: quote.printer_id || null,
       spool_id: quote.spool_id || null,
+      material_choice: String(quote.material_choice || quoteSpool?.material || "").trim(),
+      color_choice: String(quote.color_choice || quoteSpool?.color_name || "").trim(),
+      color_hex: String(quote.color_hex || quoteSpool?.color_hex || "").trim(),
       catalog_item_id: quote.catalog_item_id || null,
       rubric_id: st.rubrics[0]?.id || null,
       rubric_name: st.rubrics[0]?.name || "Encomendas Gerais",

@@ -212,3 +212,35 @@ def test_fila3d_fluxo_completo_modelos_fila_estoque_vendas_midia(tmp_env):
     r_rest = client.patch(f"/api/models/{model_id}", json={"status": "Na Fila"}, headers=headers)
     assert r_rest.status_code == 200 and r_rest.get_json()["status"] == "Na Fila"
     assert client.delete(f"/api/models/{model_id}", headers=headers).status_code == 200
+
+    # 7. Registro explícito de tipo de filamento, cor e busca na Fila 3D
+    r_mat = client.post(
+        "/api/queue",
+        json={
+            "printer_id": printer_id,
+            "title": "Letreiro Caixa LED",
+            "material_choice": "PETG",
+            "color_choice": "Azul Royal",
+            "color_hex": "#0057d9",
+            "estimated_grams": 75,
+        },
+        headers=headers,
+    )
+    assert r_mat.status_code == 200
+    mat_job = r_mat.get_json()
+    assert mat_job["material_choice"] == "PETG"
+    assert mat_job["color_choice"] == "Azul Royal"
+    assert mat_job["color_hex"] == "#0057d9"
+
+    assert client.get("/api/queue?q=PETG").get_json()["total"] == 1
+    assert client.get("/api/queue?q=Azul%20Royal").get_json()["total"] == 1
+
+    r_mat_up = client.patch(
+        f"/api/queue/{mat_job['id']}",
+        json={"material_choice": "PLA+", "color_choice": "Vermelho Vivo", "color_hex": "#e01e26"},
+        headers=headers,
+    )
+    assert r_mat_up.status_code == 200
+    assert r_mat_up.get_json()["material_choice"] == "PLA+"
+    assert r_mat_up.get_json()["color_choice"] == "Vermelho Vivo"
+    assert r_mat_up.get_json()["color_hex"] == "#e01e26"
