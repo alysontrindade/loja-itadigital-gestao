@@ -6,7 +6,7 @@
   <title>Loja ItaDigital &amp; Ita Arte 3D — Hub Completo de Impressão 3D</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./ita-arte-3d.ico" />
-  <link rel="stylesheet" href="./styles.css?v=2.4.0" />
+  <link rel="stylesheet" href="./styles.css?v=2.5.0" />
 </head>
 <body>
   <header class="topbar">
@@ -604,6 +604,7 @@
           <p class="brand-sub">Organize cada impressora por rubrica (ex: Larissa Advogada), verifique filamento e perfil de fatiamento antes de rodar.</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button id="queue-unified-toggle-btn" class="btn btn-accent btn-sm" type="button">Filona Única (Todas Impressoras)</button>
           <button id="queue-rubrics-btn" class="btn btn-secondary btn-sm" type="button">Gerenciar Rubricas</button>
           <button id="queue-slicing-btn" class="btn btn-secondary btn-sm" type="button">Perfis de Fatiamento</button>
           <button id="queue-add-btn" class="btn btn-primary btn-sm" type="button">+ Novo Trabalho na Fila</button>
@@ -614,14 +615,20 @@
         <select id="queue-filter-printer" class="select" style="width:auto;">
           <option value="">Todas as impressoras</option>
         </select>
+        <select id="queue-filter-material" class="select" style="width:auto;">
+          <option value="">Todos os materiais</option>
+        </select>
+        <select id="queue-filter-color" class="select" style="width:auto;">
+          <option value="">Todas as cores</option>
+        </select>
+        <select id="queue-filter-spool" class="select" style="width:auto;">
+          <option value="">Todos os carretéis</option>
+        </select>
         <select id="queue-filter-rubric" class="select" style="width:auto;">
           <option value="">Todas as rubricas</option>
         </select>
         <select id="queue-filter-slicing" class="select" style="width:auto;">
           <option value="">Todos os perfis</option>
-        </select>
-        <select id="queue-filter-spool" class="select" style="width:auto;">
-          <option value="">Todos os filamentos</option>
         </select>
         <select id="queue-filter-target" class="select" style="width:auto;">
           <option value="">Todas finalidades</option>
@@ -644,10 +651,25 @@
           <option value="Normal">Normal</option>
           <option value="Baixa">Baixa</option>
         </select>
+        <select id="queue-sort" class="select" style="width:auto;">
+          <option value="default">Ordenar: Status + Prioridade</option>
+          <option value="filament_color">Ordenar: Filamento + Cor (A–Z)</option>
+          <option value="color_filament">Ordenar: Cor + Filamento (A–Z)</option>
+          <option value="grams_desc">Ordenar: Maior gasto (g)</option>
+          <option value="grams_asc">Ordenar: Menor gasto (g)</option>
+          <option value="time_desc">Ordenar: Maior tempo est.</option>
+          <option value="time_asc">Ordenar: Menor tempo est.</option>
+          <option value="priority_desc">Ordenar: Maior prioridade</option>
+          <option value="printer">Ordenar: Impressora (A–Z)</option>
+          <option value="title_asc">Ordenar: Nome da peça (A–Z)</option>
+          <option value="newest">Ordenar: Mais recentes</option>
+          <option value="oldest">Ordenar: Mais antigos</option>
+        </select>
         <select id="queue-group-mode" class="select" style="width:auto;">
           <option value="printer">Agrupar: Por Impressora</option>
+          <option value="flat">Filona Única (Todas Impressoras)</option>
+          <option value="filament">Agrupar: Por Filamento &amp; Cor</option>
           <option value="rubric">Agrupar: Por Rubrica</option>
-          <option value="flat">Lista Única</option>
         </select>
         <button id="queue-clear-filters-btn" class="btn btn-ghost btn-sm" type="button">Limpar</button>
       </div>
@@ -1676,7 +1698,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js?v=2.4.0"></script>
-  <script type="module" src="./sheets_bridge.js?v=2.4.0"></script>
+  <script type="module" src="./app.js?v=2.5.0"></script>
+  <script type="module" src="./sheets_bridge.js?v=2.5.0"></script>
 </body>
 </html>

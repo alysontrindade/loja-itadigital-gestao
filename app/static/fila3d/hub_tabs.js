@@ -524,6 +524,45 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     `;
   }
 
+  function syncQueueFilamentFilters(data) {
+    const matSel = document.getElementById("queue-filter-material");
+    if (matSel) {
+      const curMat = matSel.value;
+      const seen = new Map();
+      const addMat = (v) => {
+        const clean = String(v || "").trim();
+        if (clean && !seen.has(clean.toLowerCase())) seen.set(clean.toLowerCase(), clean);
+      };
+      (data?.available_materials || []).forEach(addMat);
+      hubState.spools.forEach((s) => addMat(s.material));
+      (meta?.filaments || []).forEach(addMat);
+      const sortedMats = Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "pt-BR"));
+      matSel.innerHTML =
+        '<option value="">Todos os materiais</option>' +
+        sortedMats.map((m) => `<option value="${escapeHtml(m)}">${escapeHtml(m)}</option>`).join("");
+      const match = sortedMats.find((m) => m.toLowerCase() === curMat.toLowerCase());
+      matSel.value = match || "";
+    }
+
+    const colSel = document.getElementById("queue-filter-color");
+    if (colSel) {
+      const curCol = colSel.value;
+      const seen = new Map();
+      const addCol = (v) => {
+        const clean = String(v || "").trim();
+        if (clean && !seen.has(clean.toLowerCase())) seen.set(clean.toLowerCase(), clean);
+      };
+      (data?.available_colors || []).forEach(addCol);
+      hubState.spools.forEach((s) => addCol(s.color_name));
+      const sortedCols = Array.from(seen.values()).sort((a, b) => a.localeCompare(b, "pt-BR"));
+      colSel.innerHTML =
+        '<option value="">Todas as cores</option>' +
+        sortedCols.map((c) => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join("");
+      const match = sortedCols.find((c) => c.toLowerCase() === curCol.toLowerCase());
+      colSel.value = match || "";
+    }
+  }
+
   async function renderQueueTab() {
     await loadPrintersAndSpools();
     const status = document.getElementById("queue-filter-status").value;
@@ -531,10 +570,23 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     const rubricId = document.getElementById("queue-filter-rubric")?.value || "";
     const slicingId = document.getElementById("queue-filter-slicing")?.value || "";
     const spoolId = document.getElementById("queue-filter-spool")?.value || "";
+    const material = document.getElementById("queue-filter-material")?.value || "";
+    const color = document.getElementById("queue-filter-color")?.value || "";
     const targetType = document.getElementById("queue-filter-target")?.value || "";
     const priority = document.getElementById("queue-filter-priority")?.value || "";
+    const sortMode = document.getElementById("queue-sort")?.value || "default";
     const q = document.getElementById("queue-filter-q")?.value.trim() || "";
     const groupMode = document.getElementById("queue-group-mode")?.value || "printer";
+
+    const unifiedBtn = document.getElementById("queue-unified-toggle-btn");
+    if (unifiedBtn) {
+      const isUnified = groupMode === "flat";
+      unifiedBtn.textContent = isUnified
+        ? "✓ Filona Única Ativa (Voltar p/ Impressoras)"
+        : "Filona Única (Todas Impressoras)";
+      unifiedBtn.classList.toggle("btn-primary", isUnified);
+      unifiedBtn.classList.toggle("btn-accent", !isUnified);
+    }
 
     const params = new URLSearchParams();
     if (status) params.set("status", status);
@@ -544,12 +596,16 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     if (rubricId) params.set("rubric_id", rubricId);
     if (slicingId) params.set("slicing_profile_id", slicingId);
     if (spoolId) params.set("spool_id", spoolId);
+    if (material) params.set("material", material);
+    if (color) params.set("color", color);
     if (targetType) params.set("target_type", targetType);
     if (priority) params.set("priority", priority);
+    if (sortMode && sortMode !== "default") params.set("sort", sortMode);
     if (q) params.set("q", q);
 
     const data = await apiJson(`/api/queue?${params.toString()}`);
     hubState.jobs = data.items;
+    syncQueueFilamentFilters(data);
 
     document.getElementById("queue-metrics").innerHTML = `
       <div class="metric-tile"><div class="metric-value tnum">${data.active_count}</div><div class="metric-caption">Imprimindo agora</div></div>
@@ -559,7 +615,9 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     `;
 
     const listEl = document.getElementById("queue-list");
-    const hasAnyFilter = Boolean(status || printerVal || rubricId || slicingId || spoolId || targetType || priority || q);
+    const hasAnyFilter = Boolean(
+      status || printerVal || rubricId || slicingId || spoolId || material || color || targetType || priority || q
+    );
 
     if (groupMode === "printer") {
       const printersToShow =
@@ -651,18 +709,88 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
           `;
         })
         .join("");
+    } else if (groupMode === "filament") {
+      if (!data.items.length) {
+        listEl.innerHTML = `<div class="state-box"><h2>Fila vazia neste filtro</h2><p>Adicione trabalhos na fila ou limpe os filtros.</p></div>`;
+        return;
+      }
+      const byFil = new Map();
+      for (const j of data.items) {
+        const mat = String(j.material_choice || "").trim();
+        const col = String(j.color_choice || "").trim();
+        const label = [mat, col].filter(Boolean).join(" • ") || String(j.spool_label || "").trim() || "Sem filamento definido";
+        const key = label.toLowerCase();
+        if (!byFil.has(key)) {
+          byFil.set(key, {
+            label,
+            mat,
+            col,
+            hex: j.color_hex || guessHexForColorName(col) || "#94a3b8",
+            items: [],
+          });
+        }
+        byFil.get(key).items.push(j);
+      }
+      listEl.innerHTML = Array.from(byFil.values())
+        .map((grp) => {
+          const grams = grp.items
+            .filter((i) => i.status === "Pendente" || i.status === "Em Impressão")
+            .reduce((acc, i) => acc + Number(i.estimated_grams || 0), 0);
+          return `
+            <section class="printer-queue-section">
+              <header class="printer-queue-header">
+                <div class="printer-queue-title-wrap">
+                  <span class="filament-dot" style="background:${escapeHtml(grp.hex)}; width:12px; height:12px;"></span>
+                  <h3 class="printer-queue-title">${escapeHtml(grp.label)}</h3>
+                  <span class="badge badge-muted tnum">${grp.items.length} trabalhos · ${formatGrams(grams)}</span>
+                </div>
+                <button class="btn btn-primary btn-xs filament-queue-add-btn" data-material="${escapeHtml(grp.mat)}" data-color="${escapeHtml(grp.col)}" data-hex="${escapeHtml(grp.hex)}" type="button">+ Imprimir neste filamento</button>
+              </header>
+              <div class="printer-queue-body">${grp.items.map(renderQueueCardHtml).join("")}</div>
+            </section>
+          `;
+        })
+        .join("");
     } else {
       if (!data.items.length) {
         listEl.innerHTML = `<div class="state-box"><h2>Fila vazia neste filtro</h2><p>Adicione modelos da aba Modelos ou clique em "+ Novo Trabalho na Fila".</p></div>`;
         return;
       }
-      listEl.innerHTML = data.items.map(renderQueueCardHtml).join("");
+      const totalGramsFlat = data.items
+        .filter((i) => i.status === "Pendente" || i.status === "Em Impressão")
+        .reduce((acc, i) => acc + Number(i.estimated_grams || 0), 0);
+      const totalMinsFlat = data.items
+        .filter((i) => i.status === "Pendente" || i.status === "Em Impressão")
+        .reduce((acc, i) => acc + Number(i.estimated_time_min || 0), 0);
+      listEl.innerHTML = `
+        <section class="printer-queue-section">
+          <header class="printer-queue-header">
+            <div class="printer-queue-title-wrap">
+              <h3 class="printer-queue-title">Filona Unificada — Todas as Impressoras</h3>
+              <span class="badge badge-info tnum">${data.items.length} trabalhos</span>
+              <span class="brand-sub tnum">${formatGrams(totalGramsFlat)} ativas/pendentes · Tempo est.: ${formatDuration(totalMinsFlat) || "0 min"}</span>
+            </div>
+            <button class="btn btn-primary btn-xs printer-queue-add-btn" data-printer-id="" type="button">+ Novo Trabalho</button>
+          </header>
+          <div class="printer-queue-body">${data.items.map(renderQueueCardHtml).join("")}</div>
+        </section>
+      `;
     }
 
     listEl.querySelectorAll(".printer-queue-add-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const pid = btn.dataset.printerId ? Number(btn.dataset.printerId) : null;
         openJobModal({ printer_id: pid });
+      });
+    });
+
+    listEl.querySelectorAll(".filament-queue-add-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        openJobModal({
+          material_choice: btn.dataset.material || "",
+          color_choice: btn.dataset.color || "",
+          color_hex: btn.dataset.hex || "",
+        });
       });
     });
 
@@ -1622,14 +1750,30 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
       await Promise.all([refreshSummary(), renderQueueTab()]);
     });
 
+    document.getElementById("queue-unified-toggle-btn")?.addEventListener("click", () => {
+      const modeSel = document.getElementById("queue-group-mode");
+      const printerSel = document.getElementById("queue-filter-printer");
+      if (!modeSel) return;
+      if (modeSel.value === "flat") {
+        modeSel.value = "printer";
+      } else {
+        modeSel.value = "flat";
+        if (printerSel) printerSel.value = "";
+      }
+      renderQueueTab();
+    });
+
     [
       "queue-filter-status",
       "queue-filter-printer",
+      "queue-filter-material",
+      "queue-filter-color",
       "queue-filter-rubric",
       "queue-filter-slicing",
       "queue-filter-spool",
       "queue-filter-target",
       "queue-filter-priority",
+      "queue-sort",
       "queue-group-mode",
     ].forEach((id) => {
       document.getElementById(id)?.addEventListener("change", renderQueueTab);
@@ -1639,6 +1783,8 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
       [
         "queue-filter-q",
         "queue-filter-printer",
+        "queue-filter-material",
+        "queue-filter-color",
         "queue-filter-rubric",
         "queue-filter-slicing",
         "queue-filter-spool",
@@ -1649,6 +1795,8 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
         const el = document.getElementById(id);
         if (el) el.value = "";
       });
+      const sortEl = document.getElementById("queue-sort");
+      if (sortEl) sortEl.value = "default";
       renderQueueTab();
     });
 

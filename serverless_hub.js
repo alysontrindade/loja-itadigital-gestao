@@ -3,7 +3,7 @@
  * Carrega os dados iniciais de ./seed_hub.json e persiste alterações no IndexedDB local.
  */
 
-import { DEFAULT_SUPPLIERS } from "./sku_utils.js?v=2.4.0";
+import { DEFAULT_SUPPLIERS } from "./sku_utils.js?v=2.5.0";
 
 function normalizeImageUrls(urlsInput, fallbackSingle = "") {
   const out = [];
@@ -399,6 +399,62 @@ function resolveColorHex(colorName, metaColors = []) {
     if (txt.includes(k)) return hex;
   }
   return "";
+}
+
+function collectDistinctStrings(values) {
+  const byLower = new Map();
+  for (const v of values) {
+    const clean = String(v || "").trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (!byLower.has(key)) byLower.set(key, clean);
+  }
+  return Array.from(byLower.values()).sort((a, b) => a.localeCompare(b, "pt-BR"));
+}
+
+function sortQueueJobs(items, sortMode = "default") {
+  const statusRank = { "Em Impressão": 0, Pendente: 1, "Concluída": 2, Falhou: 3, Cancelada: 4, Arquivado: 5 };
+  const prioRank = { Urgente: 0, Alta: 1, Normal: 2, Baixa: 3 };
+  const txtKey = (v) => {
+    const s = String(v || "").trim();
+    return s ? s.toLowerCase() : "\uffff";
+  };
+  const cmpStr = (a, b) => txtKey(a).localeCompare(txtKey(b), "pt-BR");
+  const defaultCmp = (a, b) =>
+    (statusRank[a.status] ?? 9) - (statusRank[b.status] ?? 9) ||
+    (prioRank[a.priority] ?? 9) - (prioRank[b.priority] ?? 9) ||
+    Number(b.id) - Number(a.id);
+
+  const list = [...items];
+  list.sort((a, b) => {
+    switch (sortMode) {
+      case "filament_color":
+        return cmpStr(a.material_choice, b.material_choice) || cmpStr(a.color_choice, b.color_choice) || defaultCmp(a, b);
+      case "color_filament":
+        return cmpStr(a.color_choice, b.color_choice) || cmpStr(a.material_choice, b.material_choice) || defaultCmp(a, b);
+      case "grams_desc":
+        return Number(b.estimated_grams || 0) - Number(a.estimated_grams || 0) || defaultCmp(a, b);
+      case "grams_asc":
+        return Number(a.estimated_grams || 0) - Number(b.estimated_grams || 0) || defaultCmp(a, b);
+      case "time_desc":
+        return Number(b.estimated_time_min || 0) - Number(a.estimated_time_min || 0) || defaultCmp(a, b);
+      case "time_asc":
+        return Number(a.estimated_time_min || 0) - Number(b.estimated_time_min || 0) || defaultCmp(a, b);
+      case "priority_desc":
+        return (prioRank[a.priority] ?? 9) - (prioRank[b.priority] ?? 9) || defaultCmp(a, b);
+      case "printer":
+        return cmpStr(a.printer_name, b.printer_name) || defaultCmp(a, b);
+      case "title_asc":
+        return cmpStr(a.title, b.title) || defaultCmp(a, b);
+      case "newest":
+        return Number(b.id) - Number(a.id);
+      case "oldest":
+        return Number(a.id) - Number(b.id);
+      default:
+        return defaultCmp(a, b);
+    }
+  });
+  return list;
 }
 
 function enrichJob(st, j) {
@@ -985,11 +1041,18 @@ export async function handleServerlessApi(rawUrl, options = {}) {
       const rubricId = qp.get("rubric_id") ? Number(qp.get("rubric_id")) : null;
       const slicingId = qp.get("slicing_profile_id") ? Number(qp.get("slicing_profile_id")) : null;
       const spoolId = qp.get("spool_id") ? Number(qp.get("spool_id")) : null;
+      const materialFilter = (qp.get("material") || "").trim().toLowerCase();
+      const colorFilter = (qp.get("color") || "").trim().toLowerCase();
       const target = qp.get("target_type") || "";
       const priority = qp.get("priority") || "";
+      const sortMode = qp.get("sort") || "default";
       const q = (qp.get("q") || "").trim().toLowerCase();
 
       const allEnriched = st.jobs.map((j) => enrichJob(st, j));
+      const nonArchived = allEnriched.filter((j) => j.status !== "Arquivado");
+      const availableMaterials = collectDistinctStrings(nonArchived.map((j) => j.material_choice));
+      const availableColors = collectDistinctStrings(nonArchived.map((j) => j.color_choice));
+
       const filtered = allEnriched.filter((j) => {
         if (status) { if (j.status !== status) return false; }
         else if (excludeArchived && j.status === "Arquivado") return false;
@@ -998,6 +1061,8 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         if (rubricId != null && j.rubric_id !== rubricId) return false;
         if (slicingId != null && j.slicing_profile_id !== slicingId) return false;
         if (spoolId != null && j.spool_id !== spoolId) return false;
+        if (materialFilter && String(j.material_choice || "").trim().toLowerCase() !== materialFilter) return false;
+        if (colorFilter && !String(j.color_choice || "").trim().toLowerCase().includes(colorFilter)) return false;
         if (target && j.target_type !== target) return false;
         if (priority && j.priority !== priority) return false;
         if (q) {
@@ -1019,15 +1084,18 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         return true;
       });
 
+      const sorted = sortQueueJobs(filtered, sortMode);
       const activeJobs = allEnriched.filter((j) => j.status === "Em Impressão");
       const pendingJobs = allEnriched.filter((j) => j.status === "Pendente");
       const doneJobs = allEnriched.filter((j) => j.status === "Concluída");
       return {
-        items: filtered,
-        total: filtered.length,
+        items: sorted,
+        total: sorted.length,
         active_count: activeJobs.length,
         pending_count: pendingJobs.length,
         done_count: doneJobs.length,
+        available_materials: availableMaterials,
+        available_colors: availableColors,
         total_estimated_grams: Math.round(
           [...activeJobs, ...pendingJobs].reduce((a, j) => a + Number(j.estimated_grams || 0), 0) * 10
         ) / 10,

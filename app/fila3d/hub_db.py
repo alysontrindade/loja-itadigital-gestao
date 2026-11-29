@@ -987,6 +987,46 @@ def _resolve_job_rubric_and_slicing(
     )
 
 
+def _sort_jobs(items: list[dict[str, Any]], sort_mode: str = "default") -> list[dict[str, Any]]:
+    status_rank = {"Em Impressão": 0, "Pendente": 1, "Concluída": 2, "Falhou": 3, "Cancelada": 4, "Arquivado": 5}
+    prio_rank = {"Urgente": 0, "Alta": 1, "Normal": 2, "Baixa": 3}
+
+    def txt_key(val: Any) -> tuple[int, str]:
+        s = str(val or "").strip().lower()
+        return (1, "") if not s else (0, s)
+
+    def default_key(it: dict[str, Any]) -> tuple[int, int, int]:
+        return (
+            status_rank.get(it.get("status", ""), 9),
+            prio_rank.get(it.get("priority", ""), 9),
+            -int(it.get("id") or 0),
+        )
+
+    if sort_mode == "filament_color":
+        return sorted(items, key=lambda x: (txt_key(x.get("material_choice")), txt_key(x.get("color_choice")), default_key(x)))
+    if sort_mode == "color_filament":
+        return sorted(items, key=lambda x: (txt_key(x.get("color_choice")), txt_key(x.get("material_choice")), default_key(x)))
+    if sort_mode == "grams_desc":
+        return sorted(items, key=lambda x: (-float(x.get("estimated_grams") or 0.0), default_key(x)))
+    if sort_mode == "grams_asc":
+        return sorted(items, key=lambda x: (float(x.get("estimated_grams") or 0.0), default_key(x)))
+    if sort_mode == "time_desc":
+        return sorted(items, key=lambda x: (-float(x.get("estimated_time_min") or 0.0), default_key(x)))
+    if sort_mode == "time_asc":
+        return sorted(items, key=lambda x: (float(x.get("estimated_time_min") or 0.0), default_key(x)))
+    if sort_mode == "priority_desc":
+        return sorted(items, key=lambda x: (prio_rank.get(x.get("priority", ""), 9), default_key(x)))
+    if sort_mode == "printer":
+        return sorted(items, key=lambda x: (txt_key(x.get("printer_name")), default_key(x)))
+    if sort_mode == "title_asc":
+        return sorted(items, key=lambda x: (txt_key(x.get("title")), default_key(x)))
+    if sort_mode == "newest":
+        return sorted(items, key=lambda x: -int(x.get("id") or 0))
+    if sort_mode == "oldest":
+        return sorted(items, key=lambda x: int(x.get("id") or 0))
+    return sorted(items, key=default_key)
+
+
 def list_jobs(
     db_path: Path | str,
     status: str = "",
@@ -997,6 +1037,9 @@ def list_jobs(
     target_type: str = "",
     priority: str = "",
     spool_id: int | None = None,
+    material: str = "",
+    color: str = "",
+    sort: str = "default",
     slicing_profile_id: int | None = None,
     layer_height_mm: float | None = None,
     q: str = "",
@@ -1029,6 +1072,12 @@ def list_jobs(
     if spool_id is not None:
         clauses.append("j.spool_id = ?")
         params.append(spool_id)
+    if material.strip():
+        clauses.append("LOWER(COALESCE(NULLIF(TRIM(j.material_choice), ''), sp.material, '')) = LOWER(?)")
+        params.append(material.strip())
+    if color.strip():
+        clauses.append("LOWER(COALESCE(NULLIF(TRIM(j.color_choice), ''), sp.color_name, '')) LIKE LOWER(?)")
+        params.append(f"%{color.strip()}%")
     if slicing_profile_id is not None:
         clauses.append("j.slicing_profile_id = ?")
         params.append(slicing_profile_id)
@@ -1050,13 +1099,33 @@ def list_jobs(
     """
     with _connect(db_path) as conn:
         rows = conn.execute(f"{_JOB_SELECT} {where_sql} {order_sql}", params).fetchall()
-    items = [_job_row(r) for r in rows]
+        meta_rows = conn.execute(
+            """
+            SELECT COALESCE(NULLIF(TRIM(j.material_choice), ''), sp.material, '') AS mat,
+                   COALESCE(NULLIF(TRIM(j.color_choice), ''), sp.color_name, '') AS col
+            FROM print_jobs j
+            LEFT JOIN filament_spools sp ON sp.id = j.spool_id
+            WHERE j.status != 'Arquivado'
+            """
+        ).fetchall()
+    items = _sort_jobs([_job_row(r) for r in rows], sort)
+    avail_mats: dict[str, str] = {}
+    avail_cols: dict[str, str] = {}
+    for mr in meta_rows:
+        m_val = str(mr["mat"] or "").strip()
+        c_val = str(mr["col"] or "").strip()
+        if m_val and m_val.lower() not in avail_mats:
+            avail_mats[m_val.lower()] = m_val
+        if c_val and c_val.lower() not in avail_cols:
+            avail_cols[c_val.lower()] = c_val
     return {
         "items": items,
         "total": len(items),
         "pending_count": sum(1 for i in items if i["status"] == "Pendente"),
         "active_count": sum(1 for i in items if i["status"] == "Em Impressão"),
         "done_count": sum(1 for i in items if i["status"] == "Concluída"),
+        "available_materials": sorted(avail_mats.values(), key=lambda s: s.lower()),
+        "available_colors": sorted(avail_cols.values(), key=lambda s: s.lower()),
         "total_estimated_grams": round(sum(i["estimated_grams"] for i in items if i["status"] in {"Pendente", "Em Impressão"}), 1),
     }
 

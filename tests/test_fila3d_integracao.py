@@ -244,3 +244,47 @@ def test_fila3d_fluxo_completo_modelos_fila_estoque_vendas_midia(tmp_env):
     assert r_mat_up.get_json()["material_choice"] == "PLA+"
     assert r_mat_up.get_json()["color_choice"] == "Vermelho Vivo"
     assert r_mat_up.get_json()["color_hex"] == "#e01e26"
+
+    # 8. Filona Unificada: segunda impressora + filtro por material/cor + ordenacao
+    r_pr2 = client.post(
+        "/api/printers",
+        json={"name": "Neptune 3 Pro Teste", "brand_model": "Elegoo", "ams_slots": 0},
+        headers=headers,
+    )
+    assert r_pr2.status_code == 200
+    pr2_id = r_pr2.get_json()["id"]
+
+    r_job_petg = client.post(
+        "/api/queue",
+        json={
+            "printer_id": pr2_id,
+            "title": "Suporte Heavy",
+            "material_choice": "PETG",
+            "color_choice": "Azul Royal",
+            "color_hex": "#0057d9",
+            "estimated_grams": 210,
+            "estimated_time_min": 180,
+        },
+        headers=headers,
+    )
+    assert r_job_petg.status_code == 200
+
+    res_fil = client.get("/api/queue?exclude_archived=true&material=PETG&color=Azul")
+    assert res_fil.status_code == 200
+    fil_data = res_fil.get_json()
+    assert fil_data["total"] == 1
+    assert fil_data["items"][0]["title"] == "Suporte Heavy"
+    assert "PETG" in fil_data["available_materials"]
+    assert "Azul Royal" in fil_data["available_colors"]
+
+    res_grams_desc = client.get("/api/queue?exclude_archived=true&sort=grams_desc").get_json()
+    grams_list = [i["estimated_grams"] for i in res_grams_desc["items"]]
+    assert grams_list == sorted(grams_list, reverse=True)
+
+    res_grams_asc = client.get("/api/queue?exclude_archived=true&sort=grams_asc").get_json()
+    grams_asc_list = [i["estimated_grams"] for i in res_grams_asc["items"]]
+    assert grams_asc_list == sorted(grams_asc_list)
+
+    res_fc = client.get("/api/queue?exclude_archived=true&sort=filament_color").get_json()
+    mats = [i["material_choice"] for i in res_fc["items"] if i["material_choice"]]
+    assert mats == sorted(mats, key=lambda s: s.lower())
