@@ -288,3 +288,71 @@ def test_fila3d_fluxo_completo_modelos_fila_estoque_vendas_midia(tmp_env):
     res_fc = client.get("/api/queue?exclude_archived=true&sort=filament_color").get_json()
     mats = [i["material_choice"] for i in res_fc["items"] if i["material_choice"]]
     assert mats == sorted(mats, key=lambda s: s.lower())
+
+    # 9. Impressão Realizada direta (Pendente -> Concluída) + preço opcional + virar produto com SKU
+    r_est_job = client.post(
+        "/api/queue",
+        json={
+            "printer_id": pr2_id,
+            "title": "Suporte Manete PS5",
+            "rubric_name": "Estoque Pronta Entrega",
+            "target_type": "Estoque",
+            "quantity": 2,
+            "estimated_grams": 80,
+            "sale_price_brl": 39.9,
+            "material_choice": "PETG",
+            "color_choice": "Preto",
+        },
+        headers=headers,
+    )
+    assert r_est_job.status_code == 200
+    est_job = r_est_job.get_json()
+    assert est_job["sale_price_brl"] == 39.9
+    assert est_job["status"] == "Pendente"
+
+    r_done_est = client.patch(
+        f"/api/queue/{est_job['id']}",
+        json={"status": "Concluída", "actual_grams_used": 78},
+        headers=headers,
+    )
+    assert r_done_est.status_code == 200
+    done_est = r_done_est.get_json()
+    assert done_est["status"] == "Concluída"
+    assert done_est["stock_added"] is True
+    assert done_est["catalog_item_id"] is not None
+    assert done_est["store_stock_created"] is True
+    assert done_est["store_stock_sku"].startswith("SM")
+    assert done_est["catalog_code"] == done_est["store_stock_sku"]
+
+    cat_items = client.get("/api/catalog").get_json()["items"]
+    created_prod = next((c for c in cat_items if c["id"] == done_est["catalog_item_id"]), None)
+    assert created_prod is not None
+    assert created_prod["code"] == done_est["store_stock_sku"]
+    assert created_prod["stock_qty"] == 2
+    assert created_prod["sale_price_brl"] == 39.9
+
+    # Trabalho de Encomenda concluído sem marcar estoque NÃO cria produto na loja
+    r_enc_job = client.post(
+        "/api/queue",
+        json={
+            "printer_id": pr2_id,
+            "title": "Placa PIX Cliente Especial",
+            "target_type": "Encomenda",
+            "quantity": 1,
+            "estimated_grams": 50,
+        },
+        headers=headers,
+    )
+    assert r_enc_job.status_code == 200
+    enc_job = r_enc_job.get_json()
+    assert enc_job["sale_price_brl"] is None
+
+    r_done_enc = client.patch(
+        f"/api/queue/{enc_job['id']}",
+        json={"status": "Concluída", "actual_grams_used": 48},
+        headers=headers,
+    )
+    assert r_done_enc.status_code == 200
+    done_enc = r_done_enc.get_json()
+    assert done_enc["stock_added"] is False
+    assert done_enc["catalog_item_id"] is None

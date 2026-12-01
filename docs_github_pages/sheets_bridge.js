@@ -1,4 +1,4 @@
-import { escapeHtml, formatBrl, showToast } from "./utils.js?v=2.5.0";
+import { escapeHtml, formatBrl, showToast } from "./utils.js?v=2.6.0";
 
 const DEFAULT_API_URL =
   "https://script.google.com/macros/s/AKfycbwK6zoPDcH91TFfHZzBCQTsgnul7tTJsdAnVVu_bwCk6AHCxGWpEKm9ByNX5_lx7JN-dQ/exec";

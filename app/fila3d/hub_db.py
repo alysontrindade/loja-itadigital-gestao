@@ -3,9 +3,11 @@ from __future__ import annotations
 from datetime import datetime
 import json
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 from typing import Any
+import unicodedata
 from urllib.parse import unquote
 
 from app.fila3d.analyzer import (
@@ -257,6 +259,8 @@ def init_hub_db(db_path: Path | str) -> None:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN slicing_notes TEXT NOT NULL DEFAULT ''")
         if "color_hex" not in job_cols:
             conn.execute("ALTER TABLE print_jobs ADD COLUMN color_hex TEXT NOT NULL DEFAULT ''")
+        if "sale_price_brl" not in job_cols:
+            conn.execute("ALTER TABLE print_jobs ADD COLUMN sale_price_brl REAL")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_rubric ON print_jobs(rubric_id)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_jobs_slicing ON print_jobs(slicing_profile_id)")
 
@@ -449,6 +453,12 @@ def _job_row(row: sqlite3.Row) -> dict[str, Any]:
         "spool_remaining_grams": float(spool_rem) if spool_rem is not None else None,
         "filament_ok": filament_ok,
         "catalog_name": row["catalog_name"] if "catalog_name" in keys and row["catalog_name"] else "",
+        "catalog_code": row["catalog_code"] if "catalog_code" in keys and row["catalog_code"] else "",
+        "sale_price_brl": (
+            float(row["sale_price_brl"])
+            if "sale_price_brl" in keys and row["sale_price_brl"] is not None
+            else None
+        ),
         "model_title": row["model_title"] if "model_title" in keys and row["model_title"] else "",
         "title": row["title"],
         "target_type": row["target_type"],
@@ -927,6 +937,7 @@ SELECT j.*,
        COALESCE(sp.color_name, '') AS spool_color_name,
        COALESCE(sp.color_hex, '') AS spool_color_hex,
        COALESCE(sc.name, '') AS catalog_name,
+       COALESCE(sc.code, '') AS catalog_code,
        COALESCE(m.title, '') AS model_title,
        COALESCE(r.name, j.rubric_name, '') AS rubric_name_resolved,
        COALESCE(r.color_hex, '#22d3ee') AS rubric_color,
@@ -1151,10 +1162,203 @@ def _sync_printer_idle_state(conn: sqlite3.Connection, printer_id: int | None, n
         )
 
 
+_SKU_STOPWORDS = {
+    "de", "da", "do", "das", "dos", "e", "em", "na", "no", "nas", "nos",
+    "com", "sem", "para", "pra", "por", "a", "o", "as", "os",
+    "um", "uma", "uns", "umas", "c", "p", "n",
+}
+
+
+def _strip_accents(text: str) -> str:
+    return "".join(
+        ch for ch in unicodedata.normalize("NFD", str(text or ""))
+        if unicodedata.category(ch) != "Mn"
+    )
+
+
+def _parse_optional_price(value: Any) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if num < 0:
+        return 0.0
+    return round(num, 2)
+
+
+def _is_estoque_loja_job(target_type: str, rubric_name: str) -> bool:
+    if str(target_type or "").strip().lower() == "estoque":
+        return True
+    rb = _strip_accents(rubric_name).strip().lower()
+    return "estoque pronta entrega" in rb or "estoque loja" in rb
+
+
+def _clean_product_title_from_job(title: str) -> str:
+    clean = str(title or "").strip()
+    clean = re.sub(r"^reposi[cç][aã]o\s*:\s*", "", clean, flags=re.IGNORECASE).strip()
+    return clean or "Produto 3D"
+
+
+def _gerar_iniciais_sku(nome: str) -> str:
+    clean = re.sub(r"[^A-Z0-9\s]", " ", _strip_accents(nome).upper()).strip()
+    if not clean:
+        return "PR"
+    relevant: list[str] = []
+    for w in clean.split():
+        if w.lower() in _SKU_STOPWORDS:
+            continue
+        letters_only = re.sub(r"[^A-Z]", "", w)
+        if not letters_only:
+            continue
+        if re.match(r"^\d+[A-Z]{1,2}$", w) and len(relevant) >= 1:
+            continue
+        relevant.append(letters_only)
+    if len(relevant) >= 2:
+        return f"{relevant[0][0]}{relevant[1][0]}"
+    if len(relevant) == 1:
+        first = relevant[0]
+        return first[:2] if len(first) >= 2 else f"{first[0]}X"
+    return "PR"
+
+
+def _gerar_proximo_sku(nome: str, existing_skus: list[str]) -> str:
+    prefix = _gerar_iniciais_sku(nome)
+    rx = re.compile(rf"^{re.escape(prefix)}(\d+)$", re.IGNORECASE)
+    max_num = 0
+    for raw in existing_skus:
+        m = rx.match(str(raw or "").strip().upper())
+        if m:
+            max_num = max(max_num, int(m.group(1)))
+    next_num = max_num + 1
+    suffix = f"{next_num:02d}" if next_num < 100 else str(next_num)
+    return f"{prefix}{suffix}"
+
+
+def _ensure_store_catalog_product_for_job(
+    conn: sqlite3.Connection,
+    merged: dict[str, Any],
+    now: str,
+) -> tuple[int, str, bool]:
+    """Cria ou incrementa o produto no estoque da loja (`sales_catalog`) ao concluir impressão."""
+    qty = max(1, int(merged.get("quantity") or 1))
+    sale_price = _parse_optional_price(merged.get("sale_price_brl"))
+    cat_id = merged.get("catalog_item_id")
+
+    if cat_id:
+        row = conn.execute("SELECT id, code, sale_price_brl FROM sales_catalog WHERE id = ?", (int(cat_id),)).fetchone()
+        if row:
+            if sale_price is not None and sale_price > 0:
+                conn.execute(
+                    "UPDATE sales_catalog SET stock_qty = stock_qty + ?, sale_price_brl = ?, pricing_mode = 'manual', updated_at = ? WHERE id = ?",
+                    (qty, sale_price, now, row["id"]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE sales_catalog SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ?",
+                    (qty, now, row["id"]),
+                )
+            return int(row["id"]), str(row["code"] or ""), False
+
+    prod_name = _clean_product_title_from_job(str(merged.get("title") or ""))
+    existing_by_name = conn.execute(
+        "SELECT id, code FROM sales_catalog WHERE LOWER(TRIM(name)) = LOWER(TRIM(?)) LIMIT 1",
+        (prod_name,),
+    ).fetchone()
+    if existing_by_name:
+        if sale_price is not None and sale_price > 0:
+            conn.execute(
+                "UPDATE sales_catalog SET stock_qty = stock_qty + ?, sale_price_brl = ?, pricing_mode = 'manual', updated_at = ? WHERE id = ?",
+                (qty, sale_price, now, existing_by_name["id"]),
+            )
+        else:
+            conn.execute(
+                "UPDATE sales_catalog SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ?",
+                (qty, now, existing_by_name["id"]),
+            )
+        return int(existing_by_name["id"]), str(existing_by_name["code"] or ""), False
+
+    existing_skus = [
+        str(r["code"] or "")
+        for r in conn.execute("SELECT code FROM sales_catalog WHERE code != ''").fetchall()
+    ]
+    sku = _gerar_proximo_sku(prod_name, existing_skus)
+
+    total_grams = (
+        float(merged["actual_grams_used"])
+        if merged.get("actual_grams_used") is not None
+        else float(merged.get("estimated_grams") or 0.0)
+    )
+    unit_grams = round(total_grams / qty, 1) if total_grams > 0 else 0.0
+    pricing_mode = "manual" if (sale_price is not None and sale_price > 0) else "rate_per_gram"
+    price_payload = {
+        "filament_grams": unit_grams,
+        "filament_cost_per_kg_brl": 120.0,
+        "energy_and_wear_brl": 0.0,
+        "extras_cost_brl": 0.0,
+        "pricing_mode": pricing_mode,
+        "rate_per_gram_brl": 0.40,
+        "margin_percent": 150.0,
+        "sale_price_brl": sale_price if (sale_price is not None and sale_price > 0) else 0.0,
+    }
+    costs = compute_sale_price(price_payload)
+    mat_col = " • ".join(
+        p for p in [str(merged.get("material_choice") or "").strip(), str(merged.get("color_choice") or "").strip()] if p
+    )
+    notes_parts = ["Gerado automaticamente pela Fila 3D"]
+    if mat_col:
+        notes_parts.append(f"Filamento: {mat_col}")
+    if str(merged.get("notes") or "").strip():
+        notes_parts.append(str(merged["notes"]).strip())
+    notes_str = " | ".join(notes_parts)
+
+    category = "Impressão 3D & Decoração"
+    cur = conn.execute(
+        """
+        INSERT INTO sales_catalog (
+            code, model_id, name, category, subcategory, source_url, image_url, dimensions_cm,
+            filament_grams, filament_cost_per_kg_brl, energy_and_wear_brl,
+            extras_cost_brl, pricing_mode, rate_per_gram_brl, margin_percent,
+            sale_price_brl, stock_qty, min_stock_alert, active, notes,
+            created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            sku,
+            merged.get("model_id"),
+            prod_name,
+            category,
+            "",
+            "",
+            "",
+            "",
+            unit_grams,
+            120.0,
+            0.0,
+            0.0,
+            pricing_mode,
+            0.40,
+            150.0,
+            costs["sale_price_brl"],
+            qty,
+            1,
+            1,
+            notes_str,
+            now,
+            now,
+        ),
+    )
+    new_cat_id = int(cur.lastrowid)
+    sync_item_classifications(conn, "sales_catalog", new_cat_id, [{"category": category, "subcategory": ""}])
+    return new_cat_id, sku, True
+
+
 def create_job(db_path: Path | str, data: dict[str, Any]) -> dict[str, Any]:
     now = _now_iso()
     status = str(data.get("status") or "Pendente")
     started_at = now if status == "Em Impressão" else ""
+    sale_price_brl = _parse_optional_price(data.get("sale_price_brl"))
     with _connect(db_path) as conn:
         rubric_id, rubric_name, slicing_id, layer_height = _resolve_job_rubric_and_slicing(conn, data, now)
         cur = conn.execute(
@@ -1164,9 +1368,9 @@ def create_job(db_path: Path | str, data: dict[str, Any]) -> dict[str, Any]:
                 slicing_profile_id, layer_height_mm, slicing_notes,
                 title, target_type, customer_name, quantity, estimated_grams, actual_grams_used,
                 estimated_time_min, priority, color_choice, material_choice, color_hex,
-                status, failure_reason, scheduled_for, started_at, finished_at,
+                sale_price_brl, status, failure_reason, scheduled_for, started_at, finished_at,
                 notes, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 data.get("model_id"),
@@ -1189,6 +1393,7 @@ def create_job(db_path: Path | str, data: dict[str, Any]) -> dict[str, Any]:
                 str(data.get("color_choice") or "").strip(),
                 str(data.get("material_choice") or "").strip(),
                 str(data.get("color_hex") or "").strip(),
+                sale_price_brl,
                 status,
                 str(data.get("failure_reason") or "").strip(),
                 str(data.get("scheduled_for") or "").strip(),
@@ -1265,12 +1470,35 @@ def update_job(db_path: Path | str, job_id: int, updates: dict[str, Any]) -> dic
                 )
                 filament_deducted = True
 
-        # Atomic finished-goods inventory increment only on Estoque job completion
-        if new_status == "Concluída" and merged.get("target_type") == "Estoque" and merged.get("catalog_item_id") and not stock_added:
-            qty = max(1, int(merged.get("quantity") or 1))
-            conn.execute(
-                "UPDATE sales_catalog SET stock_qty = stock_qty + ?, updated_at = ? WHERE id = ?",
-                (qty, now, merged["catalog_item_id"]),
+        sale_price_brl = (
+            _parse_optional_price(updates.get("sale_price_brl"))
+            if "sale_price_brl" in updates
+            else _parse_optional_price(existing.get("sale_price_brl"))
+        )
+        merged["sale_price_brl"] = sale_price_brl
+
+        # Atomic finished-goods inventory creation / increment on completion
+        add_to_stock_flag = updates.get("add_to_store_stock")
+        should_add_to_stock = False
+        if new_status == "Concluída" and not stock_added:
+            if add_to_stock_flag is False:
+                should_add_to_stock = False
+            elif add_to_stock_flag is True:
+                should_add_to_stock = True
+            else:
+                should_add_to_stock = _is_estoque_loja_job(
+                    str(merged.get("target_type") or ""),
+                    str(rubric_name or ""),
+                )
+
+        catalog_item_id = merged.get("catalog_item_id")
+        created_sku = ""
+        created_new_product = False
+        if should_add_to_stock:
+            catalog_item_id, created_sku, created_new_product = _ensure_store_catalog_product_for_job(
+                conn,
+                {**merged, "catalog_item_id": catalog_item_id, "rubric_name": rubric_name},
+                now,
             )
             stock_added = True
 
@@ -1281,7 +1509,8 @@ def update_job(db_path: Path | str, job_id: int, updates: dict[str, Any]) -> dic
                 rubric_id = ?, rubric_name = ?, slicing_profile_id = ?, layer_height_mm = ?, slicing_notes = ?,
                 title = ?, target_type = ?, customer_name = ?, quantity = ?, estimated_grams = ?,
                 actual_grams_used = ?, estimated_time_min = ?, priority = ?,
-                color_choice = ?, material_choice = ?, color_hex = ?, status = ?, failure_reason = ?,
+                color_choice = ?, material_choice = ?, color_hex = ?, sale_price_brl = ?,
+                status = ?, failure_reason = ?,
                 filament_deducted = ?, stock_added = ?, scheduled_for = ?,
                 started_at = ?, finished_at = ?, notes = ?, updated_at = ?
             WHERE id = ?
@@ -1289,7 +1518,7 @@ def update_job(db_path: Path | str, job_id: int, updates: dict[str, Any]) -> dic
             (
                 new_printer_id,
                 spool_id,
-                merged.get("catalog_item_id"),
+                catalog_item_id,
                 rubric_id,
                 rubric_name,
                 slicing_id,
@@ -1306,6 +1535,7 @@ def update_job(db_path: Path | str, job_id: int, updates: dict[str, Any]) -> dic
                 str(merged.get("color_choice") or "").strip(),
                 str(merged.get("material_choice") or "").strip(),
                 str(merged.get("color_hex") or "").strip(),
+                sale_price_brl,
                 new_status,
                 merged.get("failure_reason") or "",
                 1 if filament_deducted else 0,
@@ -1323,7 +1553,11 @@ def update_job(db_path: Path | str, job_id: int, updates: dict[str, Any]) -> dic
             _sync_printer_idle_state(conn, old_printer_id, now)
         _sync_printer_idle_state(conn, new_printer_id, now)
         conn.commit()
-        return _get_job(conn, job_id)
+        result = _get_job(conn, job_id)
+        if result and created_sku:
+            result["store_stock_sku"] = created_sku
+            result["store_stock_created"] = created_new_product
+        return result
 
 
 def delete_job(db_path: Path | str, job_id: int) -> bool:

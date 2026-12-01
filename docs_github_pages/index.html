@@ -6,7 +6,7 @@
   <title>Loja ItaDigital &amp; Ita Arte 3D — Hub Completo de Impressão 3D</title>
   <link rel="manifest" href="./manifest.json" />
   <link rel="icon" href="./ita-arte-3d.ico" />
-  <link rel="stylesheet" href="./styles.css?v=2.5.0" />
+  <link rel="stylesheet" href="./styles.css?v=2.6.0" />
 </head>
 <body>
   <header class="topbar">
@@ -1227,9 +1227,13 @@
             <input id="job-customer" class="input" type="text" />
           </div>
           <div class="field">
-            <label for="job-notes">Observações Gerais (AMS, cor, prazo)</label>
-            <input id="job-notes" class="input" type="text" />
+            <label for="job-sale-price">Preço de venda (R$) (opcional)</label>
+            <input id="job-sale-price" class="input tnum" type="number" min="0" step="0.01" placeholder="Opcional — usado ao virar produto do estoque" />
           </div>
+        </div>
+        <div class="field">
+          <label for="job-notes">Observações Gerais (AMS, cor, prazo)</label>
+          <input id="job-notes" class="input" type="text" />
         </div>
         <div id="job-verify-banner" class="verify-banner"></div>
         <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:4px;">
@@ -1250,6 +1254,17 @@
         <div class="field">
           <label for="finish-job-grams">Filamento real gasto (g) — será descontado do carretel</label>
           <input id="finish-job-grams" class="input tnum" type="number" min="0" step="0.1" required />
+        </div>
+        <div id="finish-store-stock-wrap" style="display:flex; flex-direction:column; gap:10px; padding:10px 12px; border-radius:10px; background:rgba(16,185,129,0.08); border:1px solid rgba(16,185,129,0.28);" hidden>
+          <label style="display:flex; align-items:center; gap:8px; cursor:pointer; font-weight:600; color:var(--text);">
+            <input id="finish-add-to-stock" type="checkbox" style="width:16px; height:16px; accent-color:#10b981;" />
+            <span>Virar produto no Estoque da Loja (gerar SKU automático)</span>
+          </label>
+          <div class="field" id="finish-sale-price-wrap">
+            <label for="finish-sale-price">Preço de venda no Estoque (R$) (opcional)</label>
+            <input id="finish-sale-price" class="input tnum" type="number" min="0" step="0.01" placeholder="Opcional — se vazio, calcula por grama" />
+          </div>
+          <div id="finish-store-stock-hint" style="font-size:12px; color:var(--muted); line-height:1.4;"></div>
         </div>
         <div class="field" id="finish-reason-wrap" hidden>
           <label for="finish-job-reason">Motivo da falha</label>
@@ -1698,7 +1713,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="./app.js?v=2.5.0"></script>
-  <script type="module" src="./sheets_bridge.js?v=2.5.0"></script>
+  <script type="module" src="./app.js?v=2.6.0"></script>
+  <script type="module" src="./sheets_bridge.js?v=2.6.0"></script>
 </body>
 </html>

@@ -458,6 +458,17 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
 
   // ---- TAB 2: FILA DE IMPRESSÃO ---- //
 
+  function isEstoqueLojaJobUi(j) {
+    if (!j) return false;
+    if (String(j.target_type || "").trim().toLowerCase() === "estoque") return true;
+    const rb = String(j.rubric_name || "")
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .trim()
+      .toLowerCase();
+    return rb.includes("estoque pronta entrega") || rb.includes("estoque loja");
+  }
+
   function renderQueueCardHtml(j) {
     const printerOpts = ['<option value="">Sem impressora</option>']
       .concat(hubState.printers.map((p) => `<option value="${p.id}" ${p.id === j.printer_id ? "selected" : ""}>${escapeHtml(p.name)}</option>`))
@@ -477,15 +488,22 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     const filamentWarn = !j.filament_ok && j.spool_remaining_grams != null
       ? `<span style="color:#f87171; font-weight:600;">⚠ Saldo carretel (${formatGrams(j.spool_remaining_grams)})</span>`
       : "";
+    const skuBadgeHtml = j.catalog_code
+      ? `<span class="badge badge-success" title="Vinculado ao produto no Estoque da Loja">SKU ${escapeHtml(j.catalog_code)}</span>`
+      : "";
+    const salePriceMeta = j.sale_price_brl != null && Number(j.sale_price_brl) > 0
+      ? `<span>Preço venda: <strong style="color:var(--cyan);">${formatBrl(j.sale_price_brl)}</strong></span>`
+      : "";
     let actionsHtml = "";
     if (j.status === "Pendente") {
       actionsHtml = `
         <select class="select job-assign-printer" data-id="${j.id}" style="width:auto;">${printerOpts}</select>
         <button class="btn btn-accent btn-sm job-start-btn" data-id="${j.id}" type="button">Iniciar</button>
+        <button class="btn btn-success btn-sm job-complete-btn" data-id="${j.id}" type="button">Impressão Realizada</button>
       `;
     } else if (j.status === "Em Impressão") {
       actionsHtml = `
-        <button class="btn btn-success btn-sm job-complete-btn" data-id="${j.id}" type="button">Concluir</button>
+        <button class="btn btn-success btn-sm job-complete-btn" data-id="${j.id}" type="button">Impressão Realizada</button>
         <button class="btn btn-danger btn-sm job-fail-btn" data-id="${j.id}" type="button">Falhou</button>
       `;
     } else if (j.status === "Concluída") {
@@ -501,6 +519,7 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
             ${slicingHtml}
             ${filamentPillHtml}
             <span class="badge badge-purple">${escapeHtml(j.target_type)}</span>
+            ${skuBadgeHtml}
             <h3 class="queue-title">${escapeHtml(j.title)} <span class="tnum" style="color:var(--muted);">(${j.quantity}x)</span></h3>
           </div>
           <div class="queue-meta tnum">
@@ -508,6 +527,7 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
             <span>Filamento: <strong>${formatGrams(j.estimated_grams)}</strong>${filamentText ? ` • <strong>${escapeHtml(filamentText)}</strong>` : ""}${j.spool_label ? ` (${escapeHtml(j.spool_label)})` : ""}</span>
             ${filamentWarn}
             <span>Tempo est.: <strong>${timeStr}</strong></span>
+            ${salePriceMeta}
             ${j.customer_name ? `<span>Cliente: <strong>${escapeHtml(j.customer_name)}</strong></span>` : ""}
             ${j.failure_reason ? `<span style="color:var(--danger);">Motivo: ${escapeHtml(j.failure_reason)}</span>` : ""}
           </div>
@@ -870,10 +890,41 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     document.getElementById("finish-job-id").value = jobId;
     document.getElementById("finish-job-status").value = targetStatus;
     document.getElementById("finish-job-title").textContent =
-      targetStatus === "Concluída" ? "Concluir Impressão & Dar Baixa no Filamento" : "Registrar Falha na Impressão";
+      targetStatus === "Concluída" ? "Impressão Realizada & Baixa no Filamento" : "Registrar Falha na Impressão";
     document.getElementById("finish-job-grams").value = job ? job.estimated_grams : 0;
     document.getElementById("finish-reason-wrap").hidden = targetStatus !== "Falhou";
     document.getElementById("finish-job-reason").value = "";
+
+    const stockWrap = document.getElementById("finish-store-stock-wrap");
+    const addStockChk = document.getElementById("finish-add-to-stock");
+    const priceWrap = document.getElementById("finish-sale-price-wrap");
+    const priceInput = document.getElementById("finish-sale-price");
+    const stockHint = document.getElementById("finish-store-stock-hint");
+    if (stockWrap && addStockChk && priceInput && stockHint) {
+      const showStockBox = targetStatus === "Concluída";
+      stockWrap.hidden = !showStockBox;
+      if (showStockBox) {
+        const isEstoque = isEstoqueLojaJobUi(job);
+        const alreadyAdded = Boolean(job && job.stock_added);
+        addStockChk.disabled = alreadyAdded;
+        addStockChk.checked = alreadyAdded ? false : isEstoque;
+        priceInput.value = job && job.sale_price_brl != null ? job.sale_price_brl : "";
+        if (priceWrap) priceWrap.hidden = !addStockChk.checked;
+        const qty = job ? Number(job.quantity || 1) : 1;
+        if (alreadyAdded) {
+          stockHint.textContent = job.catalog_code
+            ? `Esta impressão já foi lançada no Estoque da Loja (SKU ${job.catalog_code}).`
+            : "Esta impressão já foi contabilizada no Estoque da Loja.";
+        } else if (job && job.catalog_item_id) {
+          stockHint.textContent = `Produto já vinculado (${job.catalog_code || `#${job.catalog_item_id}`}): somará +${qty} un. ao estoque pronta entrega.`;
+        } else if (isEstoque) {
+          stockHint.textContent = `Tipo/Rubrica de Estoque Loja detectado: criará automaticamente o produto no Estoque da Loja com SKU automático (+${qty} un.).`;
+        } else {
+          stockHint.textContent = `Opcional: marque acima se quiser converter esta peça em produto do Estoque da Loja com SKU automático (+${qty} un.).`;
+        }
+      }
+    }
+
     document.getElementById("finish-job-backdrop").hidden = false;
   }
 
@@ -1662,6 +1713,10 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     document.getElementById("job-grams").value = prefill.estimated_grams ?? 50;
     document.getElementById("job-time").value = prefill.estimated_time_min ?? 60;
     document.getElementById("job-customer").value = prefill.customer_name || "";
+    const salePriceEl = document.getElementById("job-sale-price");
+    if (salePriceEl) {
+      salePriceEl.value = prefill.sale_price_brl != null && prefill.sale_price_brl !== "" ? prefill.sale_price_brl : "";
+    }
     document.getElementById("job-notes").value = prefill.notes || "";
     document.getElementById("job-rubric-new").value = "";
 
@@ -1771,6 +1826,10 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
         estimated_grams: Number(document.getElementById("job-grams").value || 0),
         estimated_time_min: Number(document.getElementById("job-time").value || 0),
         customer_name: document.getElementById("job-customer").value.trim(),
+        sale_price_brl: (() => {
+          const raw = document.getElementById("job-sale-price")?.value.trim() ?? "";
+          return raw !== "" ? Number(raw) : null;
+        })(),
         notes: document.getElementById("job-notes").value.trim(),
       };
       await apiJson(jobId ? `/api/queue/${jobId}` : "/api/queue", {
@@ -1883,21 +1942,47 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     });
 
     document.getElementById("finish-cancel-btn").addEventListener("click", () => { document.getElementById("finish-job-backdrop").hidden = true; });
+    document.getElementById("finish-add-to-stock")?.addEventListener("change", (e) => {
+      const priceWrap = document.getElementById("finish-sale-price-wrap");
+      if (priceWrap) priceWrap.hidden = !e.target.checked;
+    });
     document.getElementById("finish-job-form").addEventListener("submit", async (e) => {
       e.preventDefault();
       const id = document.getElementById("finish-job-id").value;
       const status = document.getElementById("finish-job-status").value;
-      await apiJson(`/api/queue/${id}`, {
+      const addStockChk = document.getElementById("finish-add-to-stock");
+      const priceInput = document.getElementById("finish-sale-price");
+      const payload = {
+        status,
+        actual_grams_used: Number(document.getElementById("finish-job-grams").value || 0),
+        failure_reason: document.getElementById("finish-job-reason").value.trim(),
+      };
+      if (status === "Concluída" && addStockChk && !addStockChk.disabled) {
+        payload.add_to_store_stock = Boolean(addStockChk.checked);
+        const rawPrice = priceInput ? priceInput.value.trim() : "";
+        if (rawPrice !== "") {
+          payload.sale_price_brl = Number(rawPrice);
+        }
+      }
+      const updated = await apiJson(`/api/queue/${id}`, {
         method: "PATCH",
-        body: JSON.stringify({
-          status,
-          actual_grams_used: Number(document.getElementById("finish-job-grams").value || 0),
-          failure_reason: document.getElementById("finish-job-reason").value.trim(),
-        }),
+        body: JSON.stringify(payload),
       });
       document.getElementById("finish-job-backdrop").hidden = true;
-      showToast(status === "Concluída" ? "Impressão concluída e estoque atualizado!" : "Falha registrada.");
-      await Promise.all([refreshSummary(), renderQueueTab()]);
+      if (status === "Concluída") {
+        if (updated?.store_stock_sku) {
+          showToast(
+            updated.store_stock_created
+              ? `Impressão realizada! Produto criado no Estoque da Loja com SKU ${updated.store_stock_sku}.`
+              : `Impressão realizada! Estoque atualizado no produto SKU ${updated.store_stock_sku}.`
+          );
+        } else {
+          showToast("Impressão realizada e fila atualizada!");
+        }
+      } else {
+        showToast("Falha registrada.");
+      }
+      await Promise.all([refreshSummary(), renderQueueTab(), renderCatalogTab()]);
     });
 
     document.getElementById("printer-add-btn").addEventListener("click", () => {

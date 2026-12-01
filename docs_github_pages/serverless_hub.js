@@ -3,7 +3,7 @@
  * Carrega os dados iniciais de ./seed_hub.json e persiste alterações no IndexedDB local.
  */
 
-import { DEFAULT_SUPPLIERS } from "./sku_utils.js?v=2.5.0";
+import { DEFAULT_SUPPLIERS, gerarProximoSku } from "./sku_utils.js?v=2.6.0";
 
 function normalizeImageUrls(urlsInput, fallbackSingle = "") {
   const out = [];
@@ -457,11 +457,140 @@ function sortQueueJobs(items, sortMode = "default") {
   return list;
 }
 
+function parseOptionalPrice(val) {
+  if (val === undefined || val === null || val === "") return null;
+  const n = Number(val);
+  if (!Number.isFinite(n)) return null;
+  return Math.max(0, Math.round(n * 100) / 100);
+}
+
+function stripAccentsLower(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim()
+    .toLowerCase();
+}
+
+function isEstoqueLojaJob(targetType, rubricName) {
+  if (String(targetType || "").trim().toLowerCase() === "estoque") return true;
+  const rb = stripAccentsLower(rubricName);
+  return rb.includes("estoque pronta entrega") || rb.includes("estoque loja");
+}
+
+function cleanProductTitleFromJob(title) {
+  const clean = String(title || "")
+    .trim()
+    .replace(/^reposi[cç][aã]o\s*:\s*/i, "")
+    .trim();
+  return clean || "Produto 3D";
+}
+
+function ensureStoreCatalogProductForJob(st, job, resolvedRubricName = "") {
+  const qty = Math.max(1, Number(job.quantity || 1));
+  const salePrice = parseOptionalPrice(job.sale_price_brl);
+  const ts = nowIso();
+
+  if (job.catalog_item_id) {
+    const cIdx = st.catalog.findIndex((c) => Number(c.id) === Number(job.catalog_item_id));
+    if (cIdx >= 0) {
+      const existing = st.catalog[cIdx];
+      existing.stock_qty = Number(existing.stock_qty || 0) + qty;
+      if (salePrice != null && salePrice > 0) {
+        existing.pricing_mode = "manual";
+        existing.sale_price_brl = salePrice;
+        Object.assign(existing, computeCatalogPrices(existing));
+      }
+      existing.updated_at = ts;
+      return { catalogItemId: existing.id, sku: String(existing.code || ""), created: false };
+    }
+  }
+
+  const prodName = cleanProductTitleFromJob(job.title);
+  const byNameIdx = st.catalog.findIndex(
+    (c) => String(c.name || "").trim().toLowerCase() === prodName.toLowerCase()
+  );
+  if (byNameIdx >= 0) {
+    const existing = st.catalog[byNameIdx];
+    existing.stock_qty = Number(existing.stock_qty || 0) + qty;
+    if (salePrice != null && salePrice > 0) {
+      existing.pricing_mode = "manual";
+      existing.sale_price_brl = salePrice;
+      Object.assign(existing, computeCatalogPrices(existing));
+    }
+    existing.updated_at = ts;
+    return { catalogItemId: existing.id, sku: String(existing.code || ""), created: false };
+  }
+
+  const existingSkus = (st.catalog || []).map((c) => c.code).filter(Boolean);
+  const sku = gerarProximoSku(prodName, existingSkus);
+  const totalGrams = Number(job.actual_grams_used ?? job.estimated_grams ?? 0);
+  const unitGrams = totalGrams > 0 ? Math.round((totalGrams / qty) * 10) / 10 : 0;
+  const pricingMode = salePrice != null && salePrice > 0 ? "manual" : "rate_per_gram";
+  const category = "Impressão 3D & Decoração";
+  const cls = [{ category, subcategory: "" }];
+  const draft = {
+    filament_grams: unitGrams,
+    filament_cost_per_kg_brl: 120,
+    energy_and_wear_brl: 0,
+    extras_cost_brl: 0,
+    pricing_mode: pricingMode,
+    rate_per_gram_brl: 0.4,
+    margin_percent: 150,
+    sale_price_brl: salePrice != null && salePrice > 0 ? salePrice : 0,
+    item_type: "3d",
+  };
+  const prices = computeCatalogPrices(draft);
+  const matCol = [job.material_choice, job.color_choice].filter(Boolean).join(" • ");
+  const noteParts = ["Gerado automaticamente pela Fila 3D"];
+  if (matCol) noteParts.push(`Filamento: ${matCol}`);
+  if (resolvedRubricName) noteParts.push(`Rubrica: ${resolvedRubricName}`);
+  if (String(job.notes || "").trim()) noteParts.push(String(job.notes).trim());
+  const notesText = noteParts.join(" | ");
+
+  const created = {
+    id: nextId(st.catalog),
+    code: sku,
+    model_id: job.model_id ? Number(job.model_id) : null,
+    name: prodName,
+    category,
+    subcategory: "",
+    classifications: cls,
+    categories: [category],
+    subcategories: [],
+    source_url: "",
+    image_url: "",
+    image_urls: [],
+    dimensions_cm: "",
+    filament_grams: unitGrams,
+    filament_cost_per_kg_brl: 120,
+    energy_and_wear_brl: 0,
+    extras_cost_brl: 0,
+    pricing_mode: pricingMode,
+    rate_per_gram_brl: 0.4,
+    margin_percent: 150,
+    ...prices,
+    stock_qty: qty,
+    min_stock_alert: 1,
+    active: true,
+    description: notesText,
+    supplier_id: 3,
+    supplier_name: "Fabricação Própria 3D",
+    item_type: "3d",
+    notes: notesText,
+    created_at: ts,
+    updated_at: ts,
+  };
+  st.catalog.unshift(created);
+  return { catalogItemId: created.id, sku, created: true };
+}
+
 function enrichJob(st, j) {
   const printer = st.printers.find((p) => p.id === j.printer_id);
   const rubric = st.rubrics.find((r) => r.id === j.rubric_id);
   const slicing = st.slicing_profiles.find((s) => s.id === j.slicing_profile_id);
   const spool = st.spools.find((s) => s.id === j.spool_id);
+  const catalogItem = st.catalog.find((c) => Number(c.id) === Number(j.catalog_item_id));
   const spoolRem = spool ? Number(spool.remaining_grams) : null;
   const est = Number(j.estimated_grams || 0);
   const materialChoice = String(j.material_choice || (spool ? spool.material : "")).trim();
@@ -471,6 +600,9 @@ function enrichJob(st, j) {
   ).trim();
   return {
     ...j,
+    sale_price_brl: parseOptionalPrice(j.sale_price_brl),
+    catalog_code: catalogItem ? String(catalogItem.code || "") : "",
+    catalog_name: catalogItem ? String(catalogItem.name || "") : "",
     material_choice: materialChoice,
     color_choice: colorChoice,
     color_hex: colorHex,
@@ -1138,6 +1270,8 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         material_choice: String(body.material_choice || "").trim(),
         color_choice: String(body.color_choice || "").trim(),
         color_hex: String(body.color_hex || "").trim(),
+        sale_price_brl: parseOptionalPrice(body.sale_price_brl),
+        stock_added: false,
         status: body.status || "Pendente",
         failure_reason: "",
         notes: body.notes || "",
@@ -1183,10 +1317,13 @@ export async function handleServerlessApi(rawUrl, options = {}) {
           body.color_choice !== undefined ? String(body.color_choice || "").trim() : (prev.color_choice || ""),
         color_hex:
           body.color_hex !== undefined ? String(body.color_hex || "").trim() : (prev.color_hex || ""),
+        sale_price_brl:
+          body.sale_price_brl !== undefined ? parseOptionalPrice(body.sale_price_brl) : parseOptionalPrice(prev.sale_price_brl),
         rubric_id: rubricId,
         id,
         updated_at: nowIso(),
       };
+      delete next.add_to_store_stock;
       const becameDone = prev.status !== "Concluída" && next.status === "Concluída";
       const becameFail = prev.status !== "Falhou" && next.status === "Falhou";
       if ((becameDone || becameFail) && next.spool_id) {
@@ -1200,10 +1337,18 @@ export async function handleServerlessApi(rawUrl, options = {}) {
           });
         }
       }
-      if (becameDone && next.target_type === "Estoque" && next.catalog_item_id) {
-        const cIdx = st.catalog.findIndex((c) => Number(c.id) === Number(next.catalog_item_id));
-        if (cIdx >= 0) {
-          st.catalog[cIdx].stock_qty = Number(st.catalog[cIdx].stock_qty || 0) + Number(next.quantity || 1);
+      const rubricObj = st.rubrics.find((r) => Number(r.id) === Number(rubricId));
+      const resolvedRubricName = rubricObj ? rubricObj.name : (rubricName || "");
+      let stockResult = null;
+      if (becameDone && !prev.stock_added) {
+        const shouldAddToStock =
+          body.add_to_store_stock === false
+            ? false
+            : body.add_to_store_stock === true || isEstoqueLojaJob(next.target_type, resolvedRubricName);
+        if (shouldAddToStock) {
+          stockResult = ensureStoreCatalogProductForJob(st, next, resolvedRubricName);
+          next.catalog_item_id = stockResult.catalogItemId;
+          next.stock_added = true;
         }
       }
       if (next.model_id) {
@@ -1215,7 +1360,12 @@ export async function handleServerlessApi(rawUrl, options = {}) {
       }
       st.jobs[idx] = next;
       await persistState(st);
-      return enrichJob(st, next);
+      const enriched = enrichJob(st, next);
+      if (stockResult && stockResult.sku) {
+        enriched.store_stock_sku = stockResult.sku;
+        enriched.store_stock_created = stockResult.created;
+      }
+      return enriched;
     }
   }
 
