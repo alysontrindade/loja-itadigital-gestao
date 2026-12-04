@@ -1,4 +1,4 @@
-import { handleServerlessApi } from "./serverless_hub.js?v=2.6.0";
+import { handleServerlessApi } from "./serverless_hub.js?v=2.7.0";
 
 let toastTimer = null;
 

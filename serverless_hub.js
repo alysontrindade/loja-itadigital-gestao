@@ -3,7 +3,7 @@
  * Carrega os dados iniciais de ./seed_hub.json e persiste alterações no IndexedDB local.
  */
 
-import { DEFAULT_SUPPLIERS, gerarProximoSku } from "./sku_utils.js?v=2.6.0";
+import { DEFAULT_SUPPLIERS, gerarProximoSku } from "./sku_utils.js?v=2.7.0";
 
 function normalizeImageUrls(urlsInput, fallbackSingle = "") {
   const out = [];
@@ -1260,12 +1260,12 @@ export async function handleServerlessApi(rawUrl, options = {}) {
         layer_height_mm: body.layer_height_mm ?? null,
         slicing_notes: body.slicing_notes || "",
         title: body.title,
-        target_type: body.target_type || "Encomenda",
+        target_type: body.target_type || "Geral",
         customer_name: body.customer_name || "",
-        quantity: Number(body.quantity || 1),
+        quantity: body.quantity != null ? Math.max(0, Number(body.quantity)) : 0,
         estimated_grams: Number(body.estimated_grams || 0),
         actual_grams_used: body.actual_grams_used != null ? Number(body.actual_grams_used) : null,
-        estimated_time_min: body.estimated_time_min != null ? Number(body.estimated_time_min) : 60,
+        estimated_time_min: body.estimated_time_min != null ? Number(body.estimated_time_min) : 0,
         priority: body.priority || "Normal",
         material_choice: String(body.material_choice || "").trim(),
         color_choice: String(body.color_choice || "").trim(),

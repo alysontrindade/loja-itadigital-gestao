@@ -1675,15 +1675,15 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     document.getElementById("job-model-id").value = prefill.model_id || "";
     document.getElementById("job-catalog-id").value = prefill.catalog_item_id || "";
     document.getElementById("job-title").value = prefill.title || "";
-    document.getElementById("job-target").value = prefill.target_type || "Encomenda";
-    document.getElementById("job-qty").value = prefill.quantity || 1;
+    document.getElementById("job-target").value = prefill.target_type || "Geral";
+    document.getElementById("job-qty").value = prefill.quantity ?? 0;
     document.getElementById("job-priority").value = prefill.priority || "Normal";
-    document.getElementById("job-grams").value = prefill.estimated_grams ?? 50;
-    document.getElementById("job-time").value = prefill.estimated_time_min ?? 60;
+    document.getElementById("job-grams").value = prefill.estimated_grams ?? 0;
+    document.getElementById("job-time").value = prefill.estimated_time_min ?? 0;
     document.getElementById("job-customer").value = prefill.customer_name || "";
     const salePriceEl = document.getElementById("job-sale-price");
     if (salePriceEl) {
-      salePriceEl.value = prefill.sale_price_brl != null && prefill.sale_price_brl !== "" ? prefill.sale_price_brl : "";
+      salePriceEl.value = prefill.sale_price_brl != null && prefill.sale_price_brl !== "" ? prefill.sale_price_brl : 0;
     }
     document.getElementById("job-notes").value = prefill.notes || "";
     document.getElementById("job-rubric-new").value = "";
@@ -1691,8 +1691,8 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
     const printerSel = document.getElementById("job-printer");
     if (prefill.printer_id !== undefined) {
       printerSel.value = prefill.printer_id ? String(prefill.printer_id) : "";
-    } else if (hubState.printers.length) {
-      printerSel.value = String(hubState.printers[0].id);
+    } else {
+      printerSel.value = "";
     }
 
     document.getElementById("job-spool").value = prefill.spool_id ? String(prefill.spool_id) : "";
@@ -1701,7 +1701,7 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
       : null;
     const matVal = prefill.material_choice || linkedSpool?.material || "";
     const colVal = prefill.color_choice || linkedSpool?.color_name || "";
-    const hexVal = prefill.color_hex || linkedSpool?.color_hex || guessHexForColorName(colVal) || "#2563eb";
+    const hexVal = prefill.color_hex || linkedSpool?.color_hex || guessHexForColorName(colVal) || "#64748b";
     if (document.getElementById("job-material")) document.getElementById("job-material").value = matVal;
     if (document.getElementById("job-color")) document.getElementById("job-color").value = colVal;
     if (document.getElementById("job-color-hex")) document.getElementById("job-color-hex").value = hexVal;
@@ -1712,12 +1712,11 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
       slicingSel.value = String(prefill.slicing_profile_id);
       lastProfileAutoNote = "";
     } else {
-      const defProf = hubState.slicingProfiles.find((s) => s.is_default) || hubState.slicingProfiles.find((s) => Math.abs(s.layer_height_mm - 0.2) < 0.01) || hubState.slicingProfiles[0];
-      slicingSel.value = defProf ? String(defProf.id) : "";
-      lastProfileAutoNote = defProf?.notes || "";
+      slicingSel.value = "";
+      lastProfileAutoNote = "";
     }
     document.getElementById("job-slicing-notes").value =
-      prefill.slicing_notes !== undefined ? prefill.slicing_notes : (isEdit ? "" : lastProfileAutoNote);
+      prefill.slicing_notes !== undefined ? prefill.slicing_notes : "";
 
     updateJobVerifyBanner();
     document.getElementById("job-backdrop").hidden = false;
@@ -1789,7 +1788,7 @@ export function createHubController({ meta, refreshSummary, switchTab, reloadMod
         slicing_notes: document.getElementById("job-slicing-notes").value.trim(),
         title: document.getElementById("job-title").value.trim(),
         target_type: document.getElementById("job-target").value,
-        quantity: Number(document.getElementById("job-qty").value || 1),
+        quantity: Number(document.getElementById("job-qty").value || 0),
         priority: document.getElementById("job-priority").value,
         estimated_grams: Number(document.getElementById("job-grams").value || 0),
         estimated_time_min: Number(document.getElementById("job-time").value || 0),

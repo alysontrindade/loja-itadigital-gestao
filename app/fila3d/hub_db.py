@@ -21,7 +21,7 @@ from app.fila3d.database import _connect, load_classifications_map, sync_item_cl
 PRINTER_STATUSES = ["Disponível", "Imprimindo", "Pausada", "Manutenção"]
 JOB_STATUSES = ["Pendente", "Em Impressão", "Concluída", "Falhou", "Cancelada", "Arquivado"]
 JOB_PRIORITIES = ["Baixa", "Normal", "Alta", "Urgente"]
-JOB_TARGETS = ["Encomenda", "Estoque", "Teste / Pessoal"]
+JOB_TARGETS = ["Geral", "Encomenda", "Estoque", "Teste / Pessoal"]
 POST_FORMATS = ["Feed", "Carrossel", "Reels", "Stories"]
 POST_STATUSES = ["Banco de Fotos", "Legenda Pronta", "Agendado", "Postado"]
 SALE_CHANNELS = ["Instagram", "WhatsApp", "Shopee / ML", "Presencial", "Outro"]
@@ -1383,9 +1383,9 @@ def create_job(db_path: Path | str, data: dict[str, Any]) -> dict[str, Any]:
                 layer_height,
                 str(data.get("slicing_notes") or "").strip(),
                 str(data["title"]).strip(),
-                str(data.get("target_type") or "Encomenda"),
+                str(data.get("target_type") or "Geral"),
                 str(data.get("customer_name") or "").strip(),
-                max(1, int(data.get("quantity") or 1)),
+                max(0, int(data.get("quantity") if data.get("quantity") is not None else 0)),
                 float(data.get("estimated_grams") or 0.0),
                 data.get("actual_grams_used"),
                 data.get("estimated_time_min"),
