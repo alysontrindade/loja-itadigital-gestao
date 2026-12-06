@@ -1115,21 +1115,44 @@ function _fetchBambuCloudPrinters(token) {
   return result;
 }
 
-function _fetchAnycubicCloudPrinters(token) {
-  const result = { printers: [], warning: "" };
-  if (!token) return result;
-  const headers = {
+function _md5Hex(text) {
+  const bytes = Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, String(text), Utilities.Charset.UTF_8);
+  return bytes.map(function(b) {
+    const v = (b < 0 ? b + 256 : b).toString(16);
+    return v.length === 1 ? "0" + v : v;
+  }).join("");
+}
+
+function _buildAnycubicHeaders(token) {
+  const appId = "f9b3528877c94d5c9c5af32245db46ef";
+  const appSecret = "0cf75926606049a3937f56b0373b99fb";
+  const appVersion = "1.0.0";
+  const nonce = Utilities.getUuid().replace(/-/g, "").slice(0, 16);
+  const ts = String(Date.now());
+  const sigInput = appId + ts + appVersion + appSecret + nonce + appId;
+  return {
+    "Xx-Device-Type": "web",
+    "Xx-Is-Cn": "1",
+    "Xx-Nonce": nonce,
+    "Xx-Signature": _md5Hex(sigInput),
+    "Xx-Timestamp": ts,
+    "Xx-Version": appVersion,
     "XX-Token": token,
-    "XX-Device-Type": "web",
-    "XX-Version": "0.0.1",
+    "XX-LANGUAGE": "US",
     Accept: "application/json",
     "Content-Type": "application/json"
   };
+}
+
+function _fetchAnycubicCloudPrinters(token) {
+  const result = { printers: [], warning: "" };
+  if (!token) return result;
+  const headers = _buildAnycubicHeaders(token);
 
   const endpoints = [
     { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/getPrinters", method: "get" },
-    { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/getPrinters", method: "post", payload: "{}" },
-    { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/v2/printer/printersStatus", method: "get" }
+    { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/printersStatus", method: "get" },
+    { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/getPrinters", method: "post", payload: "{}" }
   ];
 
   let rawList = [];

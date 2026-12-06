@@ -21,6 +21,7 @@ Variáveis de ambiente suportadas:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -28,6 +29,7 @@ import ssl
 import threading
 import time
 from typing import Any
+import uuid
 
 import requests
 
@@ -212,6 +214,26 @@ def start_bambu_mqtt_loop() -> None:
     client.loop_start()
 
 
+def build_anycubic_headers(token: str) -> dict[str, str]:
+    app_id = "f9b3528877c94d5c9c5af32245db46ef"
+    app_secret = "0cf75926606049a3937f56b0373b99fb"
+    app_version = "1.0.0"
+    nonce = uuid.uuid4().hex[:16]
+    ts = str(int(time.time() * 1000))
+    sig = hashlib.md5(f"{app_id}{ts}{app_version}{app_secret}{nonce}{app_id}".encode("utf-8")).hexdigest()
+    return {
+        "Xx-Device-Type": "web",
+        "Xx-Is-Cn": "1",
+        "Xx-Nonce": nonce,
+        "Xx-Signature": sig,
+        "Xx-Timestamp": ts,
+        "Xx-Version": app_version,
+        "XX-Token": token,
+        "XX-LANGUAGE": "US",
+        "Content-Type": "application/json",
+    }
+
+
 def poll_loop() -> None:
     anycubic_token = os.getenv("ANYCUBIC_WEB_TOKEN", "").strip()
     sheets_url = os.getenv("SHEETS_API_URL", "").strip()
@@ -220,10 +242,10 @@ def poll_loop() -> None:
 
     while True:
         if anycubic_token:
-            headers = {"XX-Token": anycubic_token, "XX-Device-Type": "web", "XX-Version": "0.0.1"}
+            headers = build_anycubic_headers(anycubic_token)
             for url in (
                 "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/getPrinters",
-                "https://cloud-universe.anycubic.com/p/p/workbench/api/v2/printer/printersStatus",
+                "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/printersStatus",
             ):
                 try:
                     resp = requests.get(url, headers=headers, timeout=15)
