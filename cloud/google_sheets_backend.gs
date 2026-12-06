@@ -14,6 +14,9 @@ const PROP_SHEET_ID = "LOJA_ITADIGITAL_SHEET_ID";
 const PROP_GEMINI_KEY = "GEMINI_API_KEY";
 const PROP_STORE_PIN = "STORE_PIN";
 const PROP_PHOTOS_FOLDER = "DRIVE_PHOTOS_FOLDER_ID";
+const PROP_BAMBU_TOKEN = "BAMBU_ACCESS_TOKEN";
+const PROP_ANYCUBIC_TOKEN = "ANYCUBIC_WEB_TOKEN";
+const PROP_PRINTER_BRIDGE_URL = "PRINTER_BRIDGE_URL";
 
 const DEFAULT_CATEGORIES = [
   "Celulares & Acessórios",
@@ -528,6 +531,10 @@ function doGet(e) {
   if (action === "list_vendas") {
     return _jsonResponse({ ok: true, vendas: _sheetToObjects(ss.getSheetByName("Vendas")) });
   }
+  if (action === "get_printer_telemetry") {
+    const forceRefresh = String((e && e.parameter && e.parameter.refresh) || "1") !== "0";
+    return _jsonResponse(_getLivePrinterTelemetry(ss, forceRefresh));
+  }
   if (action === "get_erp_bundle") {
     return _jsonResponse({
       ok: true,
@@ -571,6 +578,48 @@ function doPost(e) {
 
   if (action === "verify_pin") {
     return _jsonResponse(_checkPin(body.pin));
+  }
+
+  if (action === "save_printer_cloud_config") {
+    const pinCheck = _checkPin(body.pin);
+    if (!pinCheck.ok) return _jsonResponse(pinCheck);
+    const props = PropertiesService.getScriptProperties();
+    if (body.bambu_token !== undefined && String(body.bambu_token).trim() !== "") {
+      props.setProperty(PROP_BAMBU_TOKEN, String(body.bambu_token).trim());
+    } else if (body.clear_bambu) {
+      props.deleteProperty(PROP_BAMBU_TOKEN);
+    }
+    if (body.anycubic_token !== undefined && String(body.anycubic_token).trim() !== "") {
+      props.setProperty(PROP_ANYCUBIC_TOKEN, String(body.anycubic_token).trim());
+    } else if (body.clear_anycubic) {
+      props.deleteProperty(PROP_ANYCUBIC_TOKEN);
+    }
+    if (body.bridge_url !== undefined) {
+      const cleanBridge = String(body.bridge_url || "").trim();
+      if (cleanBridge) props.setProperty(PROP_PRINTER_BRIDGE_URL, cleanBridge);
+      else props.deleteProperty(PROP_PRINTER_BRIDGE_URL);
+    }
+    return _jsonResponse({
+      ok: true,
+      bambu_configured: Boolean(props.getProperty(PROP_BAMBU_TOKEN)),
+      anycubic_configured: Boolean(props.getProperty(PROP_ANYCUBIC_TOKEN)),
+      bridge_url: String(props.getProperty(PROP_PRINTER_BRIDGE_URL) || "")
+    });
+  }
+
+  if (action === "update_printer_telemetry") {
+    const pinCheck = _checkPin(body.pin);
+    if (!pinCheck.ok) return _jsonResponse(pinCheck);
+    const incoming = Array.isArray(body.printers) ? body.printers : [];
+    const saved = _getBackupKv(ss, "printer_telemetry") || { printers: [] };
+    const merged = _mergePrinterTelemetryLists(saved.printers || [], incoming);
+    const payload = {
+      printers: merged,
+      updated_at: new Date().toISOString(),
+      source: String(body.source || "cloud_bridge")
+    };
+    _setBackupKv(ss, "printer_telemetry", payload);
+    return _jsonResponse({ ok: true, count: merged.length, updated_at: payload.updated_at });
   }
 
   if (action === "analyze_photo") {
@@ -949,4 +998,291 @@ function doPost(e) {
   }
 
   return _jsonResponse({ ok: false, error: "Ação não suportada: " + action });
+}
+
+// ============================================================================
+// TELEMETRIA EM NUVEM — BAMBU LAB A1 & ANYCUBIC KOBRA S1 (SEM PC 24H)
+// ============================================================================
+
+function _normalizePrinterStatusLabel(rawStatus, online) {
+  const s = String(rawStatus || "").toUpperCase().trim();
+  if (!online && !s) return "Offline";
+  if (s === "RUNNING" || s === "PRINTING" || s === "BUSY" || s === "1" || s === "PRINT") return "Imprimindo";
+  if (s === "PAUSE" || s === "PAUSED" || s === "2") return "Pausada";
+  if (s === "FINISH" || s === "FINISHED" || s === "COMPLETED") return "Concluída";
+  if (s === "FAILED" || s === "ERROR" || s === "ABNORMAL") return "Falhou";
+  if (s === "IDLE" || s === "FREE" || s === "STANDBY" || s === "READY" || s === "ONLINE" || online) return "Livre / Online";
+  return "Offline";
+}
+
+function _fetchBambuCloudPrinters(token) {
+  const result = { printers: [], warning: "" };
+  if (!token) return result;
+  const headers = {
+    Authorization: "Bearer " + token,
+    "User-Agent": "bambu_network_agent/01.09.05.01",
+    Accept: "application/json"
+  };
+
+  let devices = [];
+  try {
+    const respBind = UrlFetchApp.fetch("https://api.bambulab.com/v1/iot-service/api/user/bind", {
+      method: "get",
+      headers: headers,
+      muteHttpExceptions: true
+    });
+    const code = respBind.getResponseCode();
+    if (code === 401 || code === 403) {
+      result.warning = "Token Bambu Lab expirado ou inválido (HTTP " + code + ").";
+      return result;
+    }
+    if (code >= 200 && code < 300) {
+      const jsonBind = JSON.parse(respBind.getContentText() || "{}");
+      devices = Array.isArray(jsonBind.devices) ? jsonBind.devices : [];
+    } else {
+      result.warning = "Nuvem Bambu respondeu HTTP " + code + ".";
+    }
+  } catch (err) {
+    result.warning = "Falha ao consultar Nuvem Bambu: " + err;
+    return result;
+  }
+
+  let tasksByDev = {};
+  try {
+    const respTasks = UrlFetchApp.fetch("https://api.bambulab.com/v1/user-service/my/tasks?limit=15", {
+      method: "get",
+      headers: headers,
+      muteHttpExceptions: true
+    });
+    if (respTasks.getResponseCode() >= 200 && respTasks.getResponseCode() < 300) {
+      const jsonTasks = JSON.parse(respTasks.getContentText() || "{}");
+      const hits = Array.isArray(jsonTasks.hits) ? jsonTasks.hits : [];
+      hits.forEach(function(t) {
+        const dId = String(t.deviceId || "");
+        if (dId && !tasksByDev[dId]) {
+          tasksByDev[dId] = t;
+        }
+      });
+    }
+  } catch (err) {
+    // Segue apenas com os dispositivos se a lista de tarefas falhar
+  }
+
+  const nowMs = Date.now();
+  devices.forEach(function(d) {
+    const devId = String(d.dev_id || "");
+    const online = Boolean(d.online);
+    const rawState = String(d.print_status || "");
+    const task = tasksByDev[devId] || null;
+    const isRunning = rawState.toUpperCase() === "RUNNING" || (task && Number(task.status) === 1);
+    let progress = null;
+    let remainingMin = null;
+    let jobTitle = "";
+
+    if (task) {
+      jobTitle = String(task.title || task.designTitle || task.modelId || "").trim();
+      const totalSec = Number(task.costTime || 0);
+      const startMs = task.startTime ? Date.parse(String(task.startTime)) : 0;
+      if (isRunning && totalSec > 0 && startMs > 0 && nowMs >= startMs) {
+        const elapsedSec = (nowMs - startMs) / 1000;
+        progress = Math.max(1, Math.min(99, Math.round((elapsedSec / totalSec) * 100)));
+        remainingMin = Math.max(0, Math.round((totalSec - elapsedSec) / 60));
+      } else if (rawState.toUpperCase() === "FINISH") {
+        progress = 100;
+        remainingMin = 0;
+      }
+    }
+
+    result.printers.push({
+      id: "bambu:" + devId,
+      brand: "Bambu Lab",
+      name: String(d.name || d.dev_model_name || "Bambu Lab A1"),
+      model: String(d.dev_product_name || d.dev_model_name || "Bambu Lab"),
+      online: online,
+      status: _normalizePrinterStatusLabel(isRunning ? "RUNNING" : rawState, online),
+      progress_pct: progress,
+      remaining_min: remainingMin,
+      current_layer: null,
+      total_layers: null,
+      nozzle_temp: null,
+      bed_temp: null,
+      job_name: jobTitle,
+      source: "bambu_cloud_rest",
+      updated_at: new Date().toISOString()
+    });
+  });
+
+  return result;
+}
+
+function _fetchAnycubicCloudPrinters(token) {
+  const result = { printers: [], warning: "" };
+  if (!token) return result;
+  const headers = {
+    "XX-Token": token,
+    "XX-Device-Type": "web",
+    "XX-Version": "0.0.1",
+    Accept: "application/json",
+    "Content-Type": "application/json"
+  };
+
+  const endpoints = [
+    { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/getPrinters", method: "get" },
+    { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/v2/printer/printersStatus", method: "get" }
+  ];
+
+  let rawList = [];
+  let lastCode = 0;
+  for (let i = 0; i < endpoints.length; i++) {
+    try {
+      const ep = endpoints[i];
+      const resp = UrlFetchApp.fetch(ep.url, {
+        method: ep.method,
+        headers: headers,
+        muteHttpExceptions: true
+      });
+      lastCode = resp.getResponseCode();
+      if (lastCode >= 200 && lastCode < 300) {
+        const json = JSON.parse(resp.getContentText() || "{}");
+        const data = json.data;
+        if (Array.isArray(data) && data.length) {
+          rawList = data;
+          break;
+        }
+        if (data && Array.isArray(data.printers) && data.printers.length) {
+          rawList = data.printers;
+          break;
+        }
+      }
+    } catch (err) {
+      result.warning = "Falha ao consultar Nuvem Anycubic: " + err;
+    }
+  }
+
+  if (!rawList.length && lastCode && (lastCode === 401 || lastCode === 403)) {
+    result.warning = "Token Anycubic (XX-Token) expirado ou inválido (HTTP " + lastCode + ").";
+    return result;
+  }
+
+  rawList.forEach(function(p) {
+    const devId = String(p.id || p.device_id || p.key || p.name || "kobra");
+    const online = Number(p.device_status || p.online || 0) === 1 || String(p.status || "").toLowerCase() === "online" || Boolean(p.is_printing);
+    const isPrinting = Number(p.is_printing || 0) === 1 || String(p.print_status || p.state || "").toLowerCase() === "printing";
+    const task = p.task || p.current_task || p.print_info || {};
+    const progRaw = p.progress !== undefined ? p.progress : (task.progress !== undefined ? task.progress : null);
+    const remRaw = p.remain_time !== undefined ? p.remain_time : (task.remain_time !== undefined ? task.remain_time : null);
+    const currLayer = p.curr_layer !== undefined ? p.curr_layer : (task.curr_layer !== undefined ? task.curr_layer : null);
+    const totalLayers = p.total_layers !== undefined ? p.total_layers : (task.total_layers !== undefined ? task.total_layers : null);
+    const noz = p.curr_hotend_temp !== undefined ? p.curr_hotend_temp : (p.nozzle_temp !== undefined ? p.nozzle_temp : null);
+    const bed = p.curr_hotbed_temp !== undefined ? p.curr_hotbed_temp : (p.bed_temp !== undefined ? p.bed_temp : null);
+    const jobName = String(p.gcode_name || p.filename || task.gcode_name || task.filename || "").trim();
+
+    result.printers.push({
+      id: "anycubic:" + devId,
+      brand: "Anycubic",
+      name: String(p.name || p.machine_name || "Anycubic Kobra S1"),
+      model: String(p.machine_type || p.model || "Kobra S1"),
+      online: online,
+      status: _normalizePrinterStatusLabel(isPrinting ? "PRINTING" : (p.print_status || p.state || (online ? "ONLINE" : "OFFLINE")), online),
+      progress_pct: progRaw !== null && progRaw !== "" ? Math.round(Number(progRaw)) : null,
+      remaining_min: remRaw !== null && remRaw !== "" ? Math.round(Number(remRaw)) : null,
+      current_layer: currLayer !== null && currLayer !== "" ? Number(currLayer) : null,
+      total_layers: totalLayers !== null && totalLayers !== "" ? Number(totalLayers) : null,
+      nozzle_temp: noz !== null && noz !== "" ? Number(noz) : null,
+      bed_temp: bed !== null && bed !== "" ? Number(bed) : null,
+      job_name: jobName,
+      source: "anycubic_cloud_rest",
+      updated_at: new Date().toISOString()
+    });
+  });
+
+  return result;
+}
+
+function _mergePrinterTelemetryLists(cachedList, freshList) {
+  const byId = {};
+  const order = [];
+  const nowMs = Date.now();
+
+  (Array.isArray(cachedList) ? cachedList : []).forEach(function(item) {
+    if (!item || !item.id) return;
+    byId[String(item.id)] = item;
+    order.push(String(item.id));
+  });
+
+  (Array.isArray(freshList) ? freshList : []).forEach(function(item) {
+    if (!item || !item.id) return;
+    const key = String(item.id);
+    const prev = byId[key];
+    if (!prev) {
+      byId[key] = item;
+      order.push(key);
+      return;
+    }
+    const prevIsMqtt = String(prev.source || "").indexOf("mqtt") >= 0;
+    const prevAgeSec = prev.updated_at ? (nowMs - _parseTimeMs(prev.updated_at)) / 1000 : 999999;
+    if (prevIsMqtt && String(item.source || "").indexOf("rest") >= 0 && prevAgeSec < 300) {
+      byId[key] = Object.assign({}, item, prev, { online: item.online || prev.online });
+    } else {
+      byId[key] = Object.assign({}, prev, item);
+    }
+  });
+
+  return order.map(function(k) { return byId[k]; });
+}
+
+function _getLivePrinterTelemetry(ss, forceRefresh) {
+  const props = PropertiesService.getScriptProperties();
+  const bambuToken = String(props.getProperty(PROP_BAMBU_TOKEN) || "").trim();
+  const anycubicToken = String(props.getProperty(PROP_ANYCUBIC_TOKEN) || "").trim();
+  const bridgeUrl = String(props.getProperty(PROP_PRINTER_BRIDGE_URL) || "").trim();
+
+  const cached = _getBackupKv(ss, "printer_telemetry") || { printers: [], updated_at: "" };
+  let printers = Array.isArray(cached.printers) ? cached.printers : [];
+  const warnings = [];
+
+  if (forceRefresh) {
+    const fresh = [];
+    if (bambuToken) {
+      const bRes = _fetchBambuCloudPrinters(bambuToken);
+      if (bRes.warning) warnings.push(bRes.warning);
+      fresh.push.apply(fresh, bRes.printers);
+    }
+    if (anycubicToken) {
+      const aRes = _fetchAnycubicCloudPrinters(anycubicToken);
+      if (aRes.warning) warnings.push(aRes.warning);
+      fresh.push.apply(fresh, aRes.printers);
+    }
+    if (bridgeUrl) {
+      try {
+        const resp = UrlFetchApp.fetch(bridgeUrl, { method: "get", muteHttpExceptions: true });
+        if (resp.getResponseCode() >= 200 && resp.getResponseCode() < 300) {
+          const bData = JSON.parse(resp.getContentText() || "{}");
+          if (Array.isArray(bData.printers)) {
+            fresh.push.apply(fresh, bData.printers);
+          }
+        }
+      } catch (err) {
+        warnings.push("Ponte MQTT offline: " + err);
+      }
+    }
+    if (fresh.length) {
+      printers = _mergePrinterTelemetryLists(printers, fresh);
+      _setBackupKv(ss, "printer_telemetry", {
+        printers: printers,
+        updated_at: new Date().toISOString(),
+        source: "cloud_hybrid"
+      });
+    }
+  }
+
+  return {
+    ok: true,
+    printers: printers,
+    bambu_configured: Boolean(bambuToken),
+    anycubic_configured: Boolean(anycubicToken),
+    bridge_url: bridgeUrl,
+    warnings: warnings,
+    updated_at: new Date().toISOString()
+  };
 }

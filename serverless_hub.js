@@ -3,7 +3,7 @@
  * Carrega os dados iniciais de ./seed_hub.json e persiste alterações no IndexedDB local.
  */
 
-import { DEFAULT_SUPPLIERS, gerarProximoSku } from "./sku_utils.js?v=2.8.0";
+import { DEFAULT_SUPPLIERS, gerarProximoSku } from "./sku_utils.js?v=2.9.0";
 
 function normalizeImageUrls(urlsInput, fallbackSingle = "") {
   const out = [];
