@@ -3,8 +3,8 @@ import {
   getFullErpState,
   importFullHubBackupJson,
   mergeRemoteErpData,
-} from "./serverless_hub.js?v=2.7.0";
-import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.7.0";
+} from "./serverless_hub.js?v=2.8.0";
+import { apiJson, escapeHtml, formatBrl, formatDateTimePtBr, formatDuration, formatGrams, showToast } from "./utils.js?v=2.8.0";
 
 function cleanPhone(raw) {
   let digits = String(raw || "").replace(/\D+/g, "");
@@ -69,6 +69,82 @@ export function createErpController({ refreshSummary, switchTab }) {
     erpState.kits = kits.items || [];
     erpState.nichos = nichos.items || [];
     syncErpSelects();
+  }
+
+  const DEFAULT_SHEETS_API_URL =
+    "https://script.google.com/macros/s/AKfycbwK6zoPDcH91TFfHZzBCQTsgnul7tTJsdAnVVu_bwCk6AHCxGWpEKm9ByNX5_lx7JN-dQ/exec";
+  let autoSyncTimer = null;
+  let syncInFlight = false;
+
+  function resolveSheetsApiUrl() {
+    const inputVal = document.getElementById("apiUrlInput")?.value.trim();
+    if (inputVal) return inputVal;
+    const saved = (localStorage.getItem("loja_itadigital_sheets_api_url") || "").trim();
+    return saved || DEFAULT_SHEETS_API_URL;
+  }
+
+  async function pullErpBundleSafe({ silent = false } = {}) {
+    const apiUrl = resolveSheetsApiUrl();
+    if (!apiUrl) return false;
+    try {
+      const sep = apiUrl.includes("?") ? "&" : "?";
+      const pin = localStorage.getItem("loja_itadigital_store_pin") || "";
+      const res = await fetch(apiUrl + sep + "action=get_erp_bundle&pin=" + encodeURIComponent(pin));
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "Erro ao baixar dados");
+      await mergeRemoteErpData(data);
+      if (!silent) showToast("Dados mesclados da Planilha Google com segurança (sem apagar itens locais)!");
+      await Promise.all([refreshSummary(), renderDashboardTab(), renderCatalogExtras()]);
+      return true;
+    } catch (err) {
+      if (!silent) showToast("Falha ao puxar da Planilha: " + err.message);
+      return false;
+    }
+  }
+
+  async function syncErpBundleSafe({ silent = false } = {}) {
+    const apiUrl = resolveSheetsApiUrl();
+    if (!apiUrl || syncInFlight) return false;
+    syncInFlight = true;
+    try {
+      const full = await getFullErpState();
+      const pin = localStorage.getItem("loja_itadigital_store_pin") || "";
+      const res = await fetch(apiUrl, {
+        method: "POST",
+        body: JSON.stringify({
+          action: "sync_erp_bundle",
+          merge_mode: "upsert",
+          pin,
+          deleted_ids: full.deleted_ids || {},
+          customers: full.customers,
+          quotes: full.quotes,
+          sales: full.sales,
+          jobs: full.jobs,
+          suppliers: full.suppliers,
+          catalog: full.catalog,
+          extra_bundle: {
+            printers: full.printers,
+            spools: full.spools,
+            purchases: full.purchases,
+            kits: full.kits,
+            rubrics: full.rubrics,
+            slicing_profiles: full.slicing_profiles,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "Erro na sincronização");
+      if (data.merged_bundle) {
+        await mergeRemoteErpData(data.merged_bundle);
+      }
+      if (!silent) showToast("Clientes, Cotações, Pedidos, Fila 3D e Produtos mesclados na Planilha Google!");
+      return true;
+    } catch (err) {
+      if (!silent) showToast("Falha ao sincronizar com Planilha: " + err.message);
+      return false;
+    } finally {
+      syncInFlight = false;
+    }
   }
 
   function syncErpSelects() {
@@ -1043,56 +1119,27 @@ export function createErpController({ refreshSummary, switchTab }) {
       }
     });
 
-    // Botão sincronizar bundle completo com Planilha Google
-    document.getElementById("btn-sync-erp-sheets")?.addEventListener("click", async () => {
-      const apiUrl = document.getElementById("apiUrlInput")?.value.trim();
-      if (!apiUrl) {
-        showToast("Informe a URL do Web App da Planilha Google primeiro.");
-        return;
-      }
-      try {
-        const full = await getFullErpState();
-        const pin = localStorage.getItem("loja_itadigital_store_pin") || "";
-        const res = await fetch(apiUrl, {
-          method: "POST",
-          body: JSON.stringify({
-            action: "sync_erp_bundle",
-            pin,
-            customers: full.customers,
-            quotes: full.quotes,
-            sales: full.sales,
-            jobs: full.jobs,
-            suppliers: full.suppliers,
-            catalog: full.catalog,
-          }),
-        });
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || "Erro na sincronização");
-        showToast("Clientes, Cotações, Pedidos, Fila 3D e Produtos sincronizados na Planilha Google!");
-      } catch (err) {
-        showToast("Falha ao sincronizar com Planilha: " + err.message);
-      }
+    // Botão sincronizar bundle completo com Planilha Google (mesclagem segura sem apagar dados)
+    document.getElementById("btn-sync-erp-sheets")?.addEventListener("click", () => {
+      syncErpBundleSafe({ silent: false });
     });
 
-    document.getElementById("btn-pull-erp-sheets")?.addEventListener("click", async () => {
-      const apiUrl = document.getElementById("apiUrlInput")?.value.trim();
-      if (!apiUrl) {
-        showToast("Informe a URL do Web App da Planilha Google primeiro.");
-        return;
-      }
-      try {
-        const sep = apiUrl.includes("?") ? "&" : "?";
-        const pin = localStorage.getItem("loja_itadigital_store_pin") || "";
-        const res = await fetch(apiUrl + sep + "action=get_erp_bundle&pin=" + encodeURIComponent(pin));
-        const data = await res.json();
-        if (!data.ok) throw new Error(data.error || "Erro ao baixar dados");
-        await mergeRemoteErpData(data);
-        showToast("Dados baixados da Planilha Google para este dispositivo!");
-        await Promise.all([refreshSummary(), renderDashboardTab(), renderCatalogExtras()]);
-      } catch (err) {
-        showToast("Falha ao puxar da Planilha: " + err.message);
-      }
+    document.getElementById("btn-pull-erp-sheets")?.addEventListener("click", () => {
+      pullErpBundleSafe({ silent: false });
     });
+
+    // Auto-backup silencioso na Planilha Google após qualquer alteração no sistema
+    window.addEventListener("itaarte3d:state-mutated", () => {
+      clearTimeout(autoSyncTimer);
+      autoSyncTimer = setTimeout(() => {
+        syncErpBundleSafe({ silent: true });
+      }, 2500);
+    });
+
+    // Mescla automática ao iniciar (se a planilha estiver configurada) sem nunca apagar itens locais
+    setTimeout(() => {
+      pullErpBundleSafe({ silent: true });
+    }, 1200);
   }
 
   async function onTabSwitched(tabName) {

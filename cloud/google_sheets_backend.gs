@@ -133,12 +133,13 @@ function _garantirAbas(ss) {
     Fila_3D: [
       "id", "title", "status", "priority", "target_type", "customer_name",
       "printer_name", "spool_label", "rubric_name", "quantity",
-      "estimated_grams", "estimated_time_min", "slicing_notes", "notes", "updated_at"
+      "estimated_grams", "estimated_time_min", "slicing_notes", "notes", "updated_at", "extra_json"
     ],
     Fornecedores: [
       "id", "name", "type", "contact", "whatsapp", "site", "city_uf",
       "lead_days", "min_order_brl", "notes"
     ],
+    ERP_Backup_KV: ["chave", "valor_json", "atualizado_em"],
     Config: ["chave", "valor"]
   };
 
@@ -189,6 +190,98 @@ function _sheetToObjects(sh) {
     out.push(obj);
   }
   return out;
+}
+
+function _parseTimeMs(raw) {
+  if (!raw) return 0;
+  const ms = Date.parse(String(raw));
+  return isNaN(ms) ? 0 : ms;
+}
+
+function _getBackupKv(ss, key) {
+  const sh = ss.getSheetByName("ERP_Backup_KV");
+  if (!sh) return null;
+  const rows = _sheetToObjects(sh);
+  for (let i = 0; i < rows.length; i++) {
+    if (String(rows[i].chave || "") === String(key)) {
+      try {
+        return JSON.parse(String(rows[i].valor_json || "null"));
+      } catch (err) {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function _setBackupKv(ss, key, valObj) {
+  const sh = ss.getSheetByName("ERP_Backup_KV");
+  if (!sh) return;
+  const jsonStr = JSON.stringify(valObj || {});
+  const now = new Date().toISOString();
+  const rows = sh.getDataRange().getValues();
+  for (let i = 1; i < rows.length; i++) {
+    if (String(rows[i][0] || "") === String(key)) {
+      sh.getRange(i + 1, 2, 1, 2).setValues([[jsonStr, now]]);
+      return;
+    }
+  }
+  sh.appendRow([key, jsonStr, now]);
+}
+
+function _mergeSheetRows(ss, sheetName, incomingList, deletedList, keyFn, rowMapper, timeFn) {
+  const sh = ss.getSheetByName(sheetName);
+  if (!sh) return { count: 0, items: [] };
+
+  const existing = _sheetToObjects(sh);
+  const delMap = {};
+  (Array.isArray(deletedList) ? deletedList : []).forEach(function(entry) {
+    const id = entry && typeof entry === "object" ? String(entry.id || "") : String(entry || "");
+    if (id) delMap[id] = entry && typeof entry === "object" ? _parseTimeMs(entry.deleted_at) : 0;
+  });
+
+  const mergedMap = {};
+  const orderedKeys = [];
+
+  existing.forEach(function(item) {
+    const k = String(keyFn(item) || "");
+    if (!k) return;
+    const itemId = String(item.id || "");
+    if (itemId && Object.prototype.hasOwnProperty.call(delMap, itemId)) {
+      const tMs = timeFn ? _parseTimeMs(timeFn(item)) : 0;
+      if (!delMap[itemId] || !tMs || delMap[itemId] >= tMs) return;
+    }
+    mergedMap[k] = item;
+    orderedKeys.push(k);
+  });
+
+  (Array.isArray(incomingList) ? incomingList : []).forEach(function(item) {
+    if (!item || typeof item !== "object") return;
+    const k = String(keyFn(item) || "");
+    if (!k) return;
+    if (!Object.prototype.hasOwnProperty.call(mergedMap, k)) {
+      mergedMap[k] = item;
+      orderedKeys.push(k);
+    } else {
+      const prev = mergedMap[k];
+      const prevT = timeFn ? _parseTimeMs(timeFn(prev)) : 0;
+      const incT = timeFn ? _parseTimeMs(timeFn(item)) : 0;
+      if (incT >= prevT) {
+        mergedMap[k] = item;
+      }
+    }
+  });
+
+  const mergedItems = orderedKeys.map(function(k) { return mergedMap[k]; });
+  const cols = sh.getLastColumn();
+  if (sh.getLastRow() > 1) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, cols).clearContent();
+  }
+  const rows = mergedItems.map(rowMapper);
+  if (rows.length > 0) {
+    sh.getRange(2, 1, rows.length, rows[0].length).setValues(rows);
+  }
+  return { count: rows.length, items: mergedItems };
 }
 
 function _replaceSheetRows(ss, sheetName, list, rowMapper) {
@@ -445,7 +538,9 @@ function doGet(e) {
       jobs: _sheetToObjects(ss.getSheetByName("Fila_3D")),
       suppliers: _sheetToObjects(ss.getSheetByName("Fornecedores")),
       ideias: _sheetToObjects(ss.getSheetByName("Ideias_Impressao")),
-      produtos: _sheetToObjects(ss.getSheetByName("Produtos"))
+      produtos: _sheetToObjects(ss.getSheetByName("Produtos")),
+      deleted_ids: _getBackupKv(ss, "deleted_ids") || {},
+      extra_bundle: _getBackupKv(ss, "extra_bundle") || {}
     });
   }
 
@@ -661,55 +756,153 @@ function doPost(e) {
 
   if (action === "sync_erp_bundle") {
     const resumo = {};
-    if (Array.isArray(body.customers)) {
-      resumo.customers = _replaceSheetRows(ss, "Clientes", body.customers, function(c) {
-        return [c.id || "", c.name || "", c.whatsapp || "", c.email || "", c.city || "", c.birthday || "", c.notes || "", c.created_at || "", c.updated_at || ""];
+    const replaceExplicit = body.merge_mode === "replace";
+    const delIds = body.deleted_ids && typeof body.deleted_ids === "object" ? body.deleted_ids : {};
+    const savedDel = _getBackupKv(ss, "deleted_ids") || {};
+    const mergedDel = {};
+    ["customers", "quotes", "sales", "jobs", "suppliers", "catalog", "printers", "spools", "purchases", "kits", "rubrics", "slicing_profiles", "models"].forEach(function(col) {
+      const seen = {};
+      const out = [];
+      (Array.isArray(savedDel[col]) ? savedDel[col] : []).concat(Array.isArray(delIds[col]) ? delIds[col] : []).forEach(function(e) {
+        const id = e && typeof e === "object" ? String(e.id || "") : String(e || "");
+        if (!id) return;
+        const idx = seen[id];
+        const obj = typeof e === "object" ? e : { id: Number(id), deleted_at: new Date().toISOString() };
+        if (idx === undefined) {
+          seen[id] = out.length;
+          out.push(obj);
+        } else {
+          out[idx] = obj;
+        }
       });
+      mergedDel[col] = out.slice(-500);
+    });
+    _setBackupKv(ss, "deleted_ids", mergedDel);
+
+    if (body.extra_bundle && typeof body.extra_bundle === "object") {
+      const prevExtra = _getBackupKv(ss, "extra_bundle") || {};
+      const nextExtra = {};
+      ["printers", "spools", "purchases", "kits", "rubrics", "slicing_profiles"].forEach(function(col) {
+        const inc = Array.isArray(body.extra_bundle[col]) ? body.extra_bundle[col] : [];
+        const cur = Array.isArray(prevExtra[col]) ? prevExtra[col] : [];
+        if (replaceExplicit) {
+          nextExtra[col] = inc;
+        } else {
+          const map = {};
+          const keys = [];
+          cur.concat(inc).forEach(function(it) {
+            if (!it || typeof it !== "object") return;
+            const k = String(it.id || it.name || "");
+            if (!k) return;
+            if (!Object.prototype.hasOwnProperty.call(map, k)) keys.push(k);
+            map[k] = it;
+          });
+          nextExtra[col] = keys.map(function(k) { return map[k]; });
+        }
+      });
+      _setBackupKv(ss, "extra_bundle", nextExtra);
+    }
+
+    const writeRows = function(sheetName, list, delCol, keyFn, rowMapper, timeFn) {
+      if (replaceExplicit) {
+        return _replaceSheetRows(ss, sheetName, list, rowMapper);
+      }
+      return _mergeSheetRows(ss, sheetName, list, mergedDel[delCol] || [], keyFn, rowMapper, timeFn).count;
+    };
+
+    if (Array.isArray(body.customers)) {
+      resumo.customers = writeRows(
+        "Clientes", body.customers, "customers",
+        function(c) { return c.id ? "id:" + c.id : "n:" + String(c.name || "").toLowerCase(); },
+        function(c) { return [c.id || "", c.name || "", c.whatsapp || "", c.email || "", c.city || "", c.birthday || "", c.notes || "", c.created_at || "", c.updated_at || ""]; },
+        function(c) { return c.updated_at || c.created_at || ""; }
+      );
     }
     if (Array.isArray(body.quotes)) {
-      resumo.quotes = _replaceSheetRows(ss, "Cotacoes_3D", body.quotes, function(q) {
-        return [q.id || "", q.code || "", q.customer_name || "", q.customer_whatsapp || "", q.title || "", Number(q.quantity || 1), Number(q.grams || 0), Number(q.time_min || 0), Number(q.unit_cost_brl || 0), Number(q.unit_price_brl || 0), Number(q.total_price_brl || 0), Number(q.estimated_profit_brl || 0), Number(q.lead_days || 1), q.status || "", q.notes || "", q.created_at || ""];
-      });
+      resumo.quotes = writeRows(
+        "Cotacoes_3D", body.quotes, "quotes",
+        function(q) { return q.id ? "id:" + q.id : "c:" + String(q.code || ""); },
+        function(q) { return [q.id || "", q.code || "", q.customer_name || "", q.customer_whatsapp || "", q.title || "", Number(q.quantity || 1), Number(q.grams || 0), Number(q.time_min || 0), Number(q.unit_cost_brl || 0), Number(q.unit_price_brl || 0), Number(q.total_price_brl || 0), Number(q.estimated_profit_brl || 0), Number(q.lead_days || 1), q.status || "", q.notes || "", q.created_at || ""]; },
+        function(q) { return q.created_at || ""; }
+      );
     }
     if (Array.isArray(body.sales)) {
-      resumo.sales = _replaceSheetRows(ss, "Pedidos_Vendas", body.sales, function(s) {
-        return [s.id || "", s.item_name || "", s.customer_name || "", s.customer_whatsapp || "", s.channel || "", Number(s.quantity || 1), Number(s.unit_price_brl || 0), Number(s.discount_brl || 0), Number(s.freight_brl || 0), Number(s.total_price_brl || 0), s.payment_status || "", s.fulfillment_status || "", s.notes || "", s.created_at || ""];
-      });
+      resumo.sales = writeRows(
+        "Pedidos_Vendas", body.sales, "sales",
+        function(s) { return s.id ? "id:" + s.id : "t:" + String(s.created_at || "") + ":" + String(s.item_name || ""); },
+        function(s) { return [s.id || "", s.item_name || "", s.customer_name || "", s.customer_whatsapp || "", s.channel || "", Number(s.quantity || 1), Number(s.unit_price_brl || 0), Number(s.discount_brl || 0), Number(s.freight_brl || 0), Number(s.total_price_brl || 0), s.payment_status || "", s.fulfillment_status || "", s.notes || "", s.created_at || ""]; },
+        function(s) { return s.updated_at || s.created_at || ""; }
+      );
     }
     if (Array.isArray(body.jobs)) {
-      resumo.jobs = _replaceSheetRows(ss, "Fila_3D", body.jobs, function(j) {
-        return [j.id || "", j.title || "", j.status || "", j.priority || "", j.target_type || "", j.customer_name || "", j.printer_name || "", j.spool_label || "", j.rubric_name || "", Number(j.quantity || 1), Number(j.estimated_grams || 0), Number(j.estimated_time_min || 0), j.slicing_notes || "", j.notes || "", j.updated_at || ""];
-      });
+      resumo.jobs = writeRows(
+        "Fila_3D", body.jobs, "jobs",
+        function(j) { return j.id ? "id:" + j.id : "t:" + String(j.title || ""); },
+        function(j) {
+          return [
+            j.id || "", j.title || "", j.status || "", j.priority || "", j.target_type || "", j.customer_name || "",
+            j.printer_name || "", j.spool_label || "", j.rubric_name || "", Number(j.quantity || 0),
+            Number(j.estimated_grams || 0), Number(j.estimated_time_min || 0), j.slicing_notes || "", j.notes || "",
+            j.updated_at || "", JSON.stringify(j)
+          ];
+        },
+        function(j) { return j.updated_at || j.created_at || ""; }
+      );
     }
     if (Array.isArray(body.suppliers)) {
-      resumo.suppliers = _replaceSheetRows(ss, "Fornecedores", body.suppliers, function(f) {
-        return [f.id || "", f.name || "", f.type || "", f.contact || "", f.whatsapp || "", f.site || "", f.city_uf || "", Number(f.lead_days || 0), Number(f.min_order_brl || 0), f.notes || ""];
-      });
+      resumo.suppliers = writeRows(
+        "Fornecedores", body.suppliers, "suppliers",
+        function(f) { return f.id ? "id:" + f.id : "n:" + String(f.name || "").toLowerCase(); },
+        function(f) { return [f.id || "", f.name || "", f.type || "", f.contact || "", f.whatsapp || "", f.site || "", f.city_uf || "", Number(f.lead_days || 0), Number(f.min_order_brl || 0), f.notes || ""]; },
+        function() { return ""; }
+      );
     }
     if (Array.isArray(body.catalog)) {
-      resumo.catalog = _replaceSheetRows(ss, "Produtos", body.catalog, function(p) {
-        return [
-          p.id || "",
-          p.code || "",
-          p.name || "",
-          p.category || "",
-          Number(p.unit_cost_brl || 0),
-          Number(p.sale_price_brl || 0),
-          Number(p.stock_qty || 0),
-          Number(p.min_stock_alert || 1),
-          p.updated_at || "",
-          p.description || p.notes || "",
-          p.subcategory || "",
-          p.supplier_id || "",
-          p.supplier_name || "",
-          p.image_url || "",
-          p.item_type || "3d",
-          p.dimensions_cm || "",
-          JSON.stringify(Array.isArray(p.image_urls) && p.image_urls.length ? p.image_urls : (p.image_url ? [p.image_url] : []))
-        ];
-      });
+      resumo.catalog = writeRows(
+        "Produtos", body.catalog, "catalog",
+        function(p) {
+          const sku = String(p.code || p.sku || "").trim().toUpperCase();
+          return sku ? "sku:" + sku : "id:" + (p.id || "");
+        },
+        function(p) {
+          return [
+            p.id || "",
+            p.code || p.sku || "",
+            p.name || p.nome || "",
+            p.category || p.nicho || "",
+            Number(p.unit_cost_brl ?? p.custo_brl ?? 0),
+            Number(p.sale_price_brl ?? p.preco_brl ?? 0),
+            Number(p.stock_qty ?? p.estoque ?? 0),
+            Number(p.min_stock_alert ?? p.estoque_min ?? 1),
+            p.updated_at || p.atualizado_em || "",
+            p.description || p.notes || p.descricao || "",
+            p.subcategory || p.subcategoria || "",
+            p.supplier_id || p.fornecedor_id || "",
+            p.supplier_name || p.fornecedor_nome || "",
+            p.image_url || p.foto_url || "",
+            p.item_type || "3d",
+            p.dimensions_cm || p.dimensoes_cm || "",
+            JSON.stringify(Array.isArray(p.image_urls) && p.image_urls.length ? p.image_urls : (p.image_url ? [p.image_url] : []))
+          ];
+        },
+        function(p) { return p.updated_at || p.atualizado_em || ""; }
+      );
     }
-    return _jsonResponse({ ok: true, sheet_url: ss.getUrl(), synced: resumo });
+    return _jsonResponse({
+      ok: true,
+      sheet_url: ss.getUrl(),
+      synced: resumo,
+      merged_bundle: {
+        customers: _sheetToObjects(ss.getSheetByName("Clientes")),
+        quotes: _sheetToObjects(ss.getSheetByName("Cotacoes_3D")),
+        sales: _sheetToObjects(ss.getSheetByName("Pedidos_Vendas")),
+        jobs: _sheetToObjects(ss.getSheetByName("Fila_3D")),
+        suppliers: _sheetToObjects(ss.getSheetByName("Fornecedores")),
+        produtos: _sheetToObjects(ss.getSheetByName("Produtos")),
+        deleted_ids: _getBackupKv(ss, "deleted_ids") || {},
+        extra_bundle: _getBackupKv(ss, "extra_bundle") || {}
+      }
+    });
   }
 
   if (action === "add_produto") {

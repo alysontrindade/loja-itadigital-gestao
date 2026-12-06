@@ -3,7 +3,7 @@
  * Carrega os dados iniciais de ./seed_hub.json e persiste alterações no IndexedDB local.
  */
 
-import { DEFAULT_SUPPLIERS, gerarProximoSku } from "./sku_utils.js?v=2.7.0";
+import { DEFAULT_SUPPLIERS, gerarProximoSku } from "./sku_utils.js?v=2.8.0";
 
 function normalizeImageUrls(urlsInput, fallbackSingle = "") {
   const out = [];
@@ -35,11 +35,63 @@ function normalizeImageUrls(urlsInput, fallbackSingle = "") {
 const IDB_NAME = "ItaArte3DHubDB";
 const IDB_STORE = "kv";
 const IDB_KEY = "hub_state_v2";
+const IDB_SAFETY_KEY = "hub_state_safety_snapshot";
 const LEGACY_IDB_KEY = "hub_state_v1";
+const LS_BACKUP_KEY = "itaarte3d_hub_backup_v2";
 const SEED_URL = "./seed_hub.json";
 
 let memState = null;
 let initPromise = null;
+
+function lsGetBackup() {
+  try {
+    if (typeof localStorage === "undefined") return null;
+    const raw = localStorage.getItem(LS_BACKUP_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function lsSetBackup(st) {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(LS_BACKUP_KEY, JSON.stringify(st));
+  } catch {
+    // Ignora se quota de localStorage estiver cheia; IndexedDB segue como principal
+  }
+}
+
+function isUsableHubState(obj) {
+  if (!obj || typeof obj !== "object") return false;
+  const keys = ["models", "jobs", "catalog", "customers", "sales", "quotes", "printers", "spools", "purchases", "kits"];
+  return keys.some((k) => Array.isArray(obj[k]) && obj[k].length > 0);
+}
+
+function ensureDeletedIds(obj) {
+  const cur = obj && typeof obj.deleted_ids === "object" && obj.deleted_ids ? obj.deleted_ids : {};
+  const collections = [
+    "models", "printers", "spools", "rubrics", "slicing_profiles", "subcategories",
+    "catalog", "jobs", "sales", "media", "nichos", "customers", "suppliers", "purchases", "kits", "quotes",
+  ];
+  const out = {};
+  for (const col of collections) {
+    out[col] = Array.isArray(cur[col]) ? cur[col].slice(-500) : [];
+  }
+  return out;
+}
+
+function markDeleted(st, col, id) {
+  if (!st || !col || id === undefined || id === null) return;
+  st.deleted_ids = ensureDeletedIds(st);
+  const numId = Number(id);
+  const list = st.deleted_ids[col] || [];
+  const filtered = list.filter((entry) => Number(typeof entry === "object" ? entry.id : entry) !== numId);
+  filtered.push({ id: numId, deleted_at: nowIso() });
+  st.deleted_ids[col] = filtered.slice(-500);
+}
 
 function nowIso() {
   return new Date().toISOString();
@@ -109,20 +161,47 @@ async function loadState() {
   if (!initPromise) {
     initPromise = (async () => {
       const savedV2 = await idbGet(IDB_KEY);
-      if (
-        savedV2 &&
-        savedV2.meta &&
-        Array.isArray(savedV2.models) &&
-        savedV2.models.length >= 100 &&
-        Array.isArray(savedV2.nichos) &&
-        savedV2.nichos.length > 0
-      ) {
-        savedV2.customers = savedV2.customers || [];
-        savedV2.suppliers = mergeDefaultSuppliers(savedV2.suppliers || []);
-        savedV2.purchases = savedV2.purchases || [];
-        savedV2.kits = savedV2.kits || [];
-        savedV2.quotes = savedV2.quotes || [];
-        memState = savedV2;
+      const safetySnap = !isUsableHubState(savedV2) ? await idbGet(IDB_SAFETY_KEY) : null;
+      const lsBackup = !isUsableHubState(savedV2) && !isUsableHubState(safetySnap) ? lsGetBackup() : null;
+      const recovered = isUsableHubState(savedV2)
+        ? savedV2
+        : isUsableHubState(safetySnap)
+          ? safetySnap
+          : isUsableHubState(lsBackup)
+            ? lsBackup
+            : null;
+
+      if (recovered) {
+        let seedFallback = null;
+        if (!Array.isArray(recovered.models) || recovered.models.length === 0 || !Array.isArray(recovered.nichos) || recovered.nichos.length === 0) {
+          try {
+            const res = await fetch(SEED_URL);
+            if (res.ok) seedFallback = await res.json();
+          } catch {
+            seedFallback = null;
+          }
+        }
+        recovered.meta = recovered.meta || (seedFallback && seedFallback.meta) || {};
+        recovered.models = Array.isArray(recovered.models) && recovered.models.length ? recovered.models : ((seedFallback && seedFallback.models) || []);
+        recovered.printers = recovered.printers || (seedFallback && seedFallback.printers) || [];
+        recovered.spools = recovered.spools || (seedFallback && seedFallback.spools) || [];
+        recovered.rubrics = recovered.rubrics || (seedFallback && seedFallback.rubrics) || [];
+        recovered.slicing_profiles = recovered.slicing_profiles || (seedFallback && seedFallback.slicing_profiles) || [];
+        recovered.subcategories = recovered.subcategories || (seedFallback && seedFallback.subcategories) || [];
+        recovered.catalog = recovered.catalog || [];
+        recovered.jobs = recovered.jobs || [];
+        recovered.sales = recovered.sales || [];
+        recovered.media = recovered.media || [];
+        recovered.nichos = Array.isArray(recovered.nichos) && recovered.nichos.length ? recovered.nichos : ((seedFallback && seedFallback.nichos) || []);
+        recovered.customers = recovered.customers || [];
+        recovered.suppliers = mergeDefaultSuppliers(recovered.suppliers || []);
+        recovered.purchases = recovered.purchases || [];
+        recovered.kits = recovered.kits || [];
+        recovered.quotes = recovered.quotes || [];
+        recovered.deleted_ids = ensureDeletedIds(recovered);
+        memState = recovered;
+        await idbSet(IDB_KEY, memState);
+        lsSetBackup(memState);
         return memState;
       }
 
@@ -132,7 +211,7 @@ async function loadState() {
       }
       const seed = await res.json();
       const legacyV1 = await idbGet(LEGACY_IDB_KEY);
-      const base = legacyV1 && legacyV1.meta && Array.isArray(legacyV1.models) ? legacyV1 : seed;
+      const base = isUsableHubState(legacyV1) ? legacyV1 : seed;
 
       memState = {
         meta: seed.meta || base.meta || {},
@@ -152,17 +231,24 @@ async function loadState() {
         purchases: base.purchases || seed.purchases || [],
         kits: base.kits || seed.kits || [],
         quotes: base.quotes || seed.quotes || [],
+        deleted_ids: ensureDeletedIds(base),
       };
       await idbSet(IDB_KEY, memState);
+      lsSetBackup(memState);
       return memState;
     })();
   }
   return initPromise;
 }
 
-async function persistState(st) {
+async function persistState(st, { notifySync = true } = {}) {
+  st.deleted_ids = ensureDeletedIds(st);
   memState = st;
   await idbSet(IDB_KEY, st);
+  lsSetBackup(st);
+  if (notifySync && typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    window.dispatchEvent(new CustomEvent("itaarte3d:state-mutated"));
+  }
 }
 
 function nextId(arr) {
@@ -728,30 +814,33 @@ export async function exportFullHubBackupJson() {
 }
 
 export async function importFullHubBackupJson(data) {
-  if (!data || typeof data !== "object" || !Array.isArray(data.models)) {
+  if (!data || typeof data !== "object" || (!Array.isArray(data.models) && !Array.isArray(data.jobs) && !Array.isArray(data.catalog))) {
     throw new Error("Arquivo JSON inválido para backup do sistema.");
   }
   const st = await loadState();
+  // Snapshot de segurança antes de importar qualquer backup
+  await idbSet(IDB_SAFETY_KEY, st);
   const next = {
     meta: data.meta || st.meta,
-    models: data.models || st.models,
-    printers: data.printers || st.printers,
-    spools: data.spools || st.spools,
-    rubrics: data.rubrics || st.rubrics,
-    slicing_profiles: data.slicing_profiles || st.slicing_profiles,
-    subcategories: data.subcategories || st.subcategories,
-    catalog: data.catalog || st.catalog,
-    jobs: data.jobs || st.jobs,
-    sales: data.sales || st.sales,
-    media: data.media || st.media,
-    nichos: data.nichos || st.nichos,
-    customers: data.customers || st.customers,
-    suppliers: data.suppliers || st.suppliers,
-    purchases: data.purchases || st.purchases,
-    kits: data.kits || st.kits,
-    quotes: data.quotes || st.quotes,
+    models: Array.isArray(data.models) ? data.models : st.models,
+    printers: Array.isArray(data.printers) ? data.printers : st.printers,
+    spools: Array.isArray(data.spools) ? data.spools : st.spools,
+    rubrics: Array.isArray(data.rubrics) ? data.rubrics : st.rubrics,
+    slicing_profiles: Array.isArray(data.slicing_profiles) ? data.slicing_profiles : st.slicing_profiles,
+    subcategories: Array.isArray(data.subcategories) ? data.subcategories : st.subcategories,
+    catalog: Array.isArray(data.catalog) ? data.catalog : st.catalog,
+    jobs: Array.isArray(data.jobs) ? data.jobs : st.jobs,
+    sales: Array.isArray(data.sales) ? data.sales : st.sales,
+    media: Array.isArray(data.media) ? data.media : st.media,
+    nichos: Array.isArray(data.nichos) ? data.nichos : st.nichos,
+    customers: Array.isArray(data.customers) ? data.customers : st.customers,
+    suppliers: mergeDefaultSuppliers(Array.isArray(data.suppliers) ? data.suppliers : st.suppliers),
+    purchases: Array.isArray(data.purchases) ? data.purchases : st.purchases,
+    kits: Array.isArray(data.kits) ? data.kits : st.kits,
+    quotes: Array.isArray(data.quotes) ? data.quotes : st.quotes,
+    deleted_ids: ensureDeletedIds(data),
   };
-  await persistState(next);
+  await persistState(next, { notifySync: true });
   return buildSummary(next);
 }
 
@@ -759,65 +848,249 @@ export async function getFullErpState() {
   return loadState();
 }
 
+function parseTimestampMs(raw) {
+  if (!raw) return 0;
+  const ms = Date.parse(String(raw));
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function buildDeletedMap(list) {
+  const map = new Map();
+  for (const entry of Array.isArray(list) ? list : []) {
+    if (entry && typeof entry === "object") {
+      const id = Number(entry.id);
+      if (Number.isFinite(id) && id > 0) map.set(id, parseTimestampMs(entry.deleted_at));
+    } else {
+      const id = Number(entry);
+      if (Number.isFinite(id) && id > 0) map.set(id, 0);
+    }
+  }
+  return map;
+}
+
+function mergeDeletedLists(localList, remoteList) {
+  const merged = new Map();
+  for (const list of [localList, remoteList]) {
+    for (const entry of Array.isArray(list) ? list : []) {
+      const id = Number(typeof entry === "object" ? entry.id : entry);
+      if (!Number.isFinite(id) || id <= 0) continue;
+      const iso = typeof entry === "object" && entry.deleted_at ? String(entry.deleted_at) : nowIso();
+      const prev = merged.get(id);
+      if (!prev || parseTimestampMs(iso) >= parseTimestampMs(prev.deleted_at)) {
+        merged.set(id, { id, deleted_at: iso });
+      }
+    }
+  }
+  return Array.from(merged.values()).slice(-500);
+}
+
+function mergeEntityCollection(localArr, remoteArr, { deletedLocal = [], deletedRemote = [], fallbackKeyFn = null, normalizeRemote = (x) => x } = {}) {
+  const local = Array.isArray(localArr) ? localArr : [];
+  const remote = Array.isArray(remoteArr) ? remoteArr : [];
+  const delLocalMap = buildDeletedMap(deletedLocal);
+  const delRemoteMap = buildDeletedMap(deletedRemote);
+
+  const result = local.map((item) => ({ ...item }));
+
+  for (const rawRemote of remote) {
+    if (!rawRemote || typeof rawRemote !== "object") continue;
+    const norm = normalizeRemote(rawRemote);
+    if (!norm) continue;
+
+    const rId = Number(norm.id || 0);
+    const rTime = Math.max(parseTimestampMs(norm.updated_at), parseTimestampMs(norm.created_at));
+
+    // Respeita exclusão intencional local se for mais recente que o registro remoto
+    if (rId > 0 && delLocalMap.has(rId)) {
+      const delMs = delLocalMap.get(rId);
+      if (!delMs || !rTime || delMs >= rTime) continue;
+    }
+
+    let idx = rId > 0 ? result.findIndex((x) => Number(x.id) === rId) : -1;
+    if (idx < 0 && fallbackKeyFn) {
+      const fk = fallbackKeyFn(norm);
+      if (fk) idx = result.findIndex((x) => fallbackKeyFn(x) === fk);
+    }
+
+    if (idx >= 0) {
+      const cur = result[idx];
+      const lTime = Math.max(parseTimestampMs(cur.updated_at), parseTimestampMs(cur.created_at));
+      // Mantém campos ricos locais que a planilha possa não ter e prioriza o registro mais recente
+      if (rTime > lTime) {
+        const merged = { ...cur, ...norm, id: cur.id };
+        for (const [k, v] of Object.entries(cur)) {
+          if ((merged[k] === undefined || merged[k] === null || merged[k] === "") && v !== undefined && v !== null && v !== "") {
+            merged[k] = v;
+          }
+        }
+        result[idx] = merged;
+      } else {
+        result[idx] = { ...norm, ...cur, id: cur.id };
+      }
+    } else {
+      const newId = rId > 0 && !result.some((x) => Number(x.id) === rId) ? rId : nextId(result);
+      result.push({ ...norm, id: newId });
+    }
+  }
+
+  // Aplica exclusões remotas explícitas somente se o item local for anterior à exclusão
+  return result.filter((item) => {
+    const id = Number(item.id || 0);
+    if (!id || !delRemoteMap.has(id)) return true;
+    const delMs = delRemoteMap.get(id);
+    const lTime = Math.max(parseTimestampMs(item.updated_at), parseTimestampMs(item.created_at));
+    return lTime > delMs;
+  });
+}
+
+function normalizeRemoteJob(j) {
+  let extra = {};
+  if (j.extra_json && typeof j.extra_json === "string" && j.extra_json.trim().startsWith("{")) {
+    try {
+      extra = JSON.parse(j.extra_json);
+    } catch {
+      extra = {};
+    }
+  } else if (j.extra_json && typeof j.extra_json === "object") {
+    extra = j.extra_json;
+  }
+  const title = String(j.title || extra.title || "").trim();
+  if (!title) return null;
+  return {
+    ...extra,
+    ...j,
+    id: Number(j.id || extra.id || 0),
+    title,
+    status: String(j.status || extra.status || "Pendente"),
+    priority: String(j.priority || extra.priority || "Normal"),
+    target_type: String(j.target_type || extra.target_type || "Geral"),
+    customer_name: String(j.customer_name || extra.customer_name || ""),
+    printer_name: String(j.printer_name || extra.printer_name || ""),
+    spool_label: String(j.spool_label || extra.spool_label || ""),
+    rubric_name: String(j.rubric_name || extra.rubric_name || ""),
+    quantity: Math.max(0, Number(j.quantity ?? extra.quantity ?? 0)),
+    estimated_grams: Number(j.estimated_grams ?? extra.estimated_grams ?? 0),
+    estimated_time_min: Number(j.estimated_time_min ?? extra.estimated_time_min ?? 0),
+    slicing_notes: String(j.slicing_notes || extra.slicing_notes || ""),
+    notes: String(j.notes || extra.notes || ""),
+    updated_at: String(j.updated_at || extra.updated_at || nowIso()),
+  };
+}
+
 export async function mergeRemoteErpData(remote) {
   if (!remote || typeof remote !== "object") return;
   const st = await loadState();
-  if (Array.isArray(remote.customers) && remote.customers.length) st.customers = remote.customers;
-  if (Array.isArray(remote.quotes) && remote.quotes.length) st.quotes = remote.quotes;
-  if (Array.isArray(remote.sales) && remote.sales.length) st.sales = remote.sales;
-  if (Array.isArray(remote.suppliers) && remote.suppliers.length) {
-    st.suppliers = mergeDefaultSuppliers(remote.suppliers);
+  await idbSet(IDB_SAFETY_KEY, st);
+
+  st.deleted_ids = ensureDeletedIds(st);
+  const rDel = ensureDeletedIds({ deleted_ids: remote.deleted_ids });
+
+  if (Array.isArray(remote.customers)) {
+    st.customers = mergeEntityCollection(st.customers, remote.customers, {
+      deletedLocal: st.deleted_ids.customers,
+      deletedRemote: rDel.customers,
+      fallbackKeyFn: (c) => String(c.name || "").trim().toLowerCase(),
+    });
   }
-  if (Array.isArray(remote.jobs) && remote.jobs.length) st.jobs = remote.jobs;
-  if (Array.isArray(remote.produtos) && remote.produtos.length) {
-    for (const p of remote.produtos) {
-      const sku = String(p.sku || "").trim();
-      const nome = String(p.nome || "").trim();
+  if (Array.isArray(remote.quotes)) {
+    st.quotes = mergeEntityCollection(st.quotes, remote.quotes, {
+      deletedLocal: st.deleted_ids.quotes,
+      deletedRemote: rDel.quotes,
+      fallbackKeyFn: (q) => String(q.code || "").trim().toUpperCase(),
+    });
+  }
+  if (Array.isArray(remote.sales)) {
+    st.sales = mergeEntityCollection(st.sales, remote.sales, {
+      deletedLocal: st.deleted_ids.sales,
+      deletedRemote: rDel.sales,
+    });
+  }
+  if (Array.isArray(remote.suppliers)) {
+    st.suppliers = mergeDefaultSuppliers(
+      mergeEntityCollection(st.suppliers, remote.suppliers, {
+        deletedLocal: st.deleted_ids.suppliers,
+        deletedRemote: rDel.suppliers,
+        fallbackKeyFn: (s) => String(s.name || "").trim().toLowerCase(),
+      })
+    );
+  }
+  if (Array.isArray(remote.jobs)) {
+    st.jobs = mergeEntityCollection(st.jobs, remote.jobs, {
+      deletedLocal: st.deleted_ids.jobs,
+      deletedRemote: rDel.jobs,
+      normalizeRemote: normalizeRemoteJob,
+    });
+  }
+
+  // Mescla extra_bundle completo se presente (impressoras, carreteis, compras, kits, rubricas, perfis)
+  const extra = remote.extra_bundle && typeof remote.extra_bundle === "object" ? remote.extra_bundle : remote;
+  for (const col of ["printers", "spools", "purchases", "kits", "rubrics", "slicing_profiles"]) {
+    if (Array.isArray(extra[col])) {
+      st[col] = mergeEntityCollection(st[col], extra[col], {
+        deletedLocal: st.deleted_ids[col],
+        deletedRemote: rDel[col],
+      });
+    }
+  }
+
+  for (const col of Object.keys(st.deleted_ids)) {
+    st.deleted_ids[col] = mergeDeletedLists(st.deleted_ids[col], rDel[col]);
+  }
+
+  const catalogSource = Array.isArray(remote.produtos) ? remote.produtos : (Array.isArray(remote.catalog) ? remote.catalog : []);
+  if (catalogSource.length) {
+    for (const p of catalogSource) {
+      const sku = String(p.sku || p.code || "").trim();
+      const nome = String(p.nome || p.name || "").trim();
       if (!nome) continue;
+      const pId = Number(p.id || 0);
+      if (pId > 0 && buildDeletedMap(st.deleted_ids.catalog).has(pId)) continue;
       const idx = st.catalog.findIndex(
         (c) => (sku && String(c.code || "").trim().toUpperCase() === sku.toUpperCase()) ||
-          (p.id && Number(c.id) === Number(p.id))
+          (pId > 0 && Number(c.id) === pId)
       );
-      const cost = Number(p.custo_brl || 0);
-      const price = Number(p.preco_brl || 0);
+      const cost = Number(p.custo_brl ?? p.unit_cost_brl ?? 0);
+      const price = Number(p.preco_brl ?? p.sale_price_brl ?? 0);
       const itemType = String(p.item_type || "revenda");
-      const imageUrls = normalizeImageUrls(p.fotos_json, p.foto_url || "");
+      const imageUrls = normalizeImageUrls(p.fotos_json ?? p.image_urls, p.foto_url || p.image_url || "");
       const mapped = {
         id: idx >= 0 ? st.catalog[idx].id : nextId(st.catalog),
         code: sku || `#${nextId(st.catalog)}`,
         name: nome,
-        category: String(p.nicho || "Presentes Personalizados & Kits"),
-        subcategory: String(p.subcategoria || ""),
-        classifications: [{ category: String(p.nicho || "Presentes Personalizados & Kits"), subcategory: String(p.subcategoria || "") }],
-        categories: [String(p.nicho || "Presentes Personalizados & Kits")],
-        subcategories: p.subcategoria ? [String(p.subcategoria)] : [],
-        description: String(p.descricao || ""),
-        notes: String(p.descricao || ""),
-        supplier_id: p.fornecedor_id ? Number(p.fornecedor_id) : null,
-        supplier_name: String(p.fornecedor_nome || ""),
-        image_url: imageUrls[0] || String(p.foto_url || ""),
+        category: String(p.nicho || p.category || "Presentes Personalizados & Kits"),
+        subcategory: String(p.subcategoria || p.subcategory || ""),
+        classifications: [{ category: String(p.nicho || p.category || "Presentes Personalizados & Kits"), subcategory: String(p.subcategoria || p.subcategory || "") }],
+        categories: [String(p.nicho || p.category || "Presentes Personalizados & Kits")],
+        subcategories: (p.subcategoria || p.subcategory) ? [String(p.subcategoria || p.subcategory)] : [],
+        description: String(p.descricao || p.description || ""),
+        notes: String(p.descricao || p.notes || ""),
+        supplier_id: p.fornecedor_id ? Number(p.fornecedor_id) : (p.supplier_id ? Number(p.supplier_id) : null),
+        supplier_name: String(p.fornecedor_nome || p.supplier_name || ""),
+        image_url: imageUrls[0] || String(p.foto_url || p.image_url || ""),
         image_urls: imageUrls,
-        dimensions_cm: String(p.dimensoes_cm || ""),
+        dimensions_cm: String(p.dimensoes_cm || p.dimensions_cm || ""),
         item_type: itemType,
         pricing_mode: "manual",
         filament_grams: idx >= 0 ? Number(st.catalog[idx].filament_grams || 0) : 0,
         unit_cost_brl: cost,
         sale_price_brl: price,
         estimated_profit_brl: Math.round((price - cost) * 100) / 100,
-        stock_qty: Number(p.estoque ?? 1),
-        min_stock_alert: Number(p.estoque_min ?? 1),
+        stock_qty: Number(p.estoque ?? p.stock_qty ?? 1),
+        min_stock_alert: Number(p.estoque_min ?? p.min_stock_alert ?? 1),
         active: true,
-        updated_at: String(p.atualizado_em || nowIso()),
+        updated_at: String(p.atualizado_em || p.updated_at || nowIso()),
       };
       if (idx >= 0) {
-        st.catalog[idx] = { ...st.catalog[idx], ...mapped };
+        const lTime = parseTimestampMs(st.catalog[idx].updated_at);
+        const rTime = parseTimestampMs(mapped.updated_at);
+        st.catalog[idx] = rTime > lTime ? { ...st.catalog[idx], ...mapped } : { ...mapped, ...st.catalog[idx], id: st.catalog[idx].id };
       } else {
         mapped.created_at = mapped.updated_at;
         st.catalog.unshift(mapped);
       }
     }
   }
-  await persistState(st);
+  await persistState(st, { notifySync: false });
   return buildSummary(st);
 }
 
@@ -1035,6 +1308,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Modelo não encontrado.");
     if (method === "DELETE") {
       st.models.splice(idx, 1);
+      markDeleted(st, "models", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -1096,6 +1370,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Impressora não encontrada.");
     if (method === "DELETE") {
       st.printers.splice(idx, 1);
+      markDeleted(st, "printers", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -1153,6 +1428,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Carretel não encontrado.");
     if (method === "DELETE") {
       st.spools.splice(idx, 1);
+      markDeleted(st, "spools", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -1291,6 +1567,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Trabalho na fila não encontrado.");
     if (method === "DELETE") {
       st.jobs.splice(idx, 1);
+      markDeleted(st, "jobs", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -1399,6 +1676,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Rubrica não encontrada.");
     if (method === "DELETE") {
       st.rubrics.splice(idx, 1);
+      markDeleted(st, "rubrics", id);
       for (const j of st.jobs) if (Number(j.rubric_id) === id) j.rubric_id = null;
       await persistState(st);
       return { deleted: true, id };
@@ -1440,6 +1718,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Perfil de fatiamento não encontrado.");
     if (method === "DELETE") {
       st.slicing_profiles.splice(idx, 1);
+      markDeleted(st, "slicing_profiles", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -1620,6 +1899,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Produto não encontrado no catálogo.");
     if (method === "DELETE") {
       st.catalog.splice(idx, 1);
+      markDeleted(st, "catalog", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -1793,6 +2073,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Venda não encontrada.");
     if (method === "DELETE") {
       st.sales.splice(idx, 1);
+      markDeleted(st, "sales", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -1959,6 +2240,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Cliente não encontrado.");
     if (method === "DELETE") {
       st.customers.splice(idx, 1);
+      markDeleted(st, "customers", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -2105,6 +2387,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Cotação não encontrada.");
     if (method === "DELETE") {
       st.quotes.splice(idx, 1);
+      markDeleted(st, "quotes", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -2151,6 +2434,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Fornecedor não encontrado.");
     if (method === "DELETE") {
       st.suppliers.splice(idx, 1);
+      markDeleted(st, "suppliers", id);
       await persistState(st);
       return { deleted: true, id };
     }
@@ -2231,6 +2515,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     const idx = (st.purchases || []).findIndex((p) => Number(p.id) === id);
     if (idx < 0) httpError("Compra não encontrada.");
     st.purchases.splice(idx, 1);
+    markDeleted(st, "purchases", id);
     await persistState(st);
     return { deleted: true, id };
   }
@@ -2279,6 +2564,7 @@ export async function handleServerlessApi(rawUrl, options = {}) {
     if (idx < 0) httpError("Kit não encontrado.");
     if (method === "DELETE") {
       st.kits.splice(idx, 1);
+      markDeleted(st, "kits", id);
       await persistState(st);
       return { deleted: true, id };
     }
