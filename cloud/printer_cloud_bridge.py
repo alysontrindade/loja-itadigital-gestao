@@ -97,10 +97,12 @@ def parse_bambu_mqtt_payload(dev_id: str, printer_name: str, model_name: str, pa
 
 def parse_anycubic_device(p: dict[str, Any]) -> dict[str, Any]:
     """Converte um item da API cloud-universe.anycubic.com para o formato do Hub."""
-    dev_id = str(p.get("id") or p.get("device_id") or p.get("key") or p.get("name") or "kobra")
+    dev_id = str(p.get("id") or p.get("printerId") or p.get("device_id") or p.get("key") or p.get("name") or "kobra")
     online = (
         str(p.get("device_status") or "") == "1"
+        or str(p.get("status") or "") == "1"
         or str(p.get("online") or "") == "1"
+        or bool(p.get("online"))
         or str(p.get("status") or "").lower() == "online"
         or bool(p.get("is_printing"))
     )
@@ -118,8 +120,8 @@ def parse_anycubic_device(p: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": f"anycubic:{dev_id}",
         "brand": "Anycubic",
-        "name": str(p.get("name") or p.get("machine_name") or "Anycubic Kobra S1"),
-        "model": str(p.get("machine_type") or p.get("model") or "Kobra S1"),
+        "name": str(p.get("name") or p.get("printerName") or p.get("machine_name") or "Anycubic Kobra S1"),
+        "model": str(p.get("deviceModel") or p.get("machine_type") or p.get("model") or "Kobra S1"),
         "online": bool(online),
         "status": normalize_status_label(raw_state, bool(online)),
         "progress_pct": int(round(float(prog_raw))) if prog_raw not in (None, "") else None,
@@ -227,7 +229,10 @@ def poll_loop() -> None:
                     resp = requests.get(url, headers=headers, timeout=15)
                     if resp.ok:
                         data = resp.json().get("data")
-                        items = data if isinstance(data, list) else (data.get("printers") if isinstance(data, dict) else [])
+                        items = data if isinstance(data, list) else (
+                            (data.get("rows") or data.get("list") or data.get("printers") or data.get("records") or [])
+                            if isinstance(data, dict) else []
+                        )
                         if items:
                             for raw_p in items:
                                 _update_state(parse_anycubic_device(raw_p))

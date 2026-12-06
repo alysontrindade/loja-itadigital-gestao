@@ -1128,30 +1128,42 @@ function _fetchAnycubicCloudPrinters(token) {
 
   const endpoints = [
     { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/getPrinters", method: "get" },
+    { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/work/printer/getPrinters", method: "post", payload: "{}" },
     { url: "https://cloud-universe.anycubic.com/p/p/workbench/api/v2/printer/printersStatus", method: "get" }
   ];
 
   let rawList = [];
   let lastCode = 0;
+  let lastSnippet = "";
   for (let i = 0; i < endpoints.length; i++) {
     try {
       const ep = endpoints[i];
-      const resp = UrlFetchApp.fetch(ep.url, {
+      const opts = {
         method: ep.method,
         headers: headers,
         muteHttpExceptions: true
-      });
+      };
+      if (ep.payload) opts.payload = ep.payload;
+      const resp = UrlFetchApp.fetch(ep.url, opts);
       lastCode = resp.getResponseCode();
+      const bodyTxt = resp.getContentText() || "{}";
+      lastSnippet = bodyTxt.slice(0, 180);
       if (lastCode >= 200 && lastCode < 300) {
-        const json = JSON.parse(resp.getContentText() || "{}");
+        const json = JSON.parse(bodyTxt);
         const data = json.data;
         if (Array.isArray(data) && data.length) {
           rawList = data;
           break;
         }
-        if (data && Array.isArray(data.printers) && data.printers.length) {
-          rawList = data.printers;
-          break;
+        if (data && typeof data === "object") {
+          const cand = data.rows || data.list || data.printers || data.records || [];
+          if (Array.isArray(cand) && cand.length) {
+            rawList = cand;
+            break;
+          }
+        }
+        if (json.msg && String(json.code || "") !== "0" && String(json.code || "") !== "1") {
+          lastSnippet = "code=" + json.code + " msg=" + json.msg;
         }
       }
     } catch (err) {
@@ -1159,14 +1171,18 @@ function _fetchAnycubicCloudPrinters(token) {
     }
   }
 
-  if (!rawList.length && lastCode && (lastCode === 401 || lastCode === 403)) {
-    result.warning = "Token Anycubic (XX-Token) expirado ou inválido (HTTP " + lastCode + ").";
+  if (!rawList.length) {
+    if (lastCode === 401 || lastCode === 403) {
+      result.warning = "Token Anycubic (XX-Token) expirado ou inválido (HTTP " + lastCode + ").";
+    } else if (!result.warning) {
+      result.warning = "Anycubic Cloud não retornou impressoras (HTTP " + lastCode + ": " + lastSnippet + ").";
+    }
     return result;
   }
 
   rawList.forEach(function(p) {
-    const devId = String(p.id || p.device_id || p.key || p.name || "kobra");
-    const online = Number(p.device_status || p.online || 0) === 1 || String(p.status || "").toLowerCase() === "online" || Boolean(p.is_printing);
+    const devId = String(p.id || p.printerId || p.device_id || p.key || p.name || "kobra");
+    const online = Number(p.device_status || p.status || p.online || 0) === 1 || String(p.status || "").toLowerCase() === "online" || Boolean(p.online) || Boolean(p.is_printing);
     const isPrinting = Number(p.is_printing || 0) === 1 || String(p.print_status || p.state || "").toLowerCase() === "printing";
     const task = p.task || p.current_task || p.print_info || {};
     const progRaw = p.progress !== undefined ? p.progress : (task.progress !== undefined ? task.progress : null);
@@ -1180,8 +1196,8 @@ function _fetchAnycubicCloudPrinters(token) {
     result.printers.push({
       id: "anycubic:" + devId,
       brand: "Anycubic",
-      name: String(p.name || p.machine_name || "Anycubic Kobra S1"),
-      model: String(p.machine_type || p.model || "Kobra S1"),
+      name: String(p.name || p.printerName || p.machine_name || "Anycubic Kobra S1"),
+      model: String(p.deviceModel || p.machine_type || p.model || "Kobra S1"),
       online: online,
       status: _normalizePrinterStatusLabel(isPrinting ? "PRINTING" : (p.print_status || p.state || (online ? "ONLINE" : "OFFLINE")), online),
       progress_pct: progRaw !== null && progRaw !== "" ? Math.round(Number(progRaw)) : null,
